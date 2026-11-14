@@ -10,7 +10,20 @@ import {
   SynapseSessionManagerOptions,
 } from './SynapseSessionManager'
 import SynapseClient from '@/synapse-client'
+import {
+  rememberStoredLoginTokens,
+  signOutOfLoginServices,
+} from '@/utils/identityBroker/IdentityBrokerLogin'
 import { Mock } from 'vitest'
+
+vi.mock(
+  import('@/utils/identityBroker/IdentityBrokerLogin'),
+  async importOriginal => ({
+    ...(await importOriginal()),
+    rememberStoredLoginTokens: vi.fn(),
+    signOutOfLoginServices: vi.fn().mockResolvedValue(undefined),
+  }),
+)
 
 const mockPostAuthV1Oauth2Introspect = vi.fn()
 const mockGetRepoV1RealmPrincipals = vi.fn()
@@ -361,6 +374,26 @@ describe('SynapseSessionManager', () => {
       expect(signOutSpy).toHaveBeenCalledWith('0')
       expect(listener).toHaveBeenCalled()
     })
+
+    it("also ends the identity broker's login-service session, before signing out of Synapse", async () => {
+      mockGetAccessToken.mockResolvedValue(MOCK_ACCESS_TOKEN)
+      mockPostAuthV1Oauth2Introspect.mockResolvedValue(
+        MOCK_INTROSPECTION_AUTHENTICATED,
+      )
+      const order: string[] = []
+      vi.mocked(signOutOfLoginServices).mockImplementation(() => {
+        order.push('login service')
+        return Promise.resolve()
+      })
+      signOutSpy.mockImplementation(() => {
+        order.push('synapse')
+        return Promise.resolve(MOCK_ANONYMOUS_TOKEN)
+      })
+
+      await createManager().clearSession()
+
+      expect(order).toEqual(['login service', 'synapse'])
+    })
   })
 
   describe('subscribe', () => {
@@ -424,6 +457,9 @@ describe('SynapseSessionManager', () => {
 
       const manager = createManager()
       manager.start()
+
+      // Kept for signing out of the login service, whose tokens the Synapse web client clears first
+      expect(rememberStoredLoginTokens).toHaveBeenCalledTimes(1)
 
       // Initial refresh call
       await vi.advanceTimersByTimeAsync(0)

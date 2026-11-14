@@ -95,7 +95,9 @@ export function getBrokerUrlFromRefusal(reason: string | undefined) {
 
 /**
  * Gets temporary AWS credentials from the identity broker, signing in to the login service first if needed.
- * A login token the broker refuses (401) is discarded, and the request is tried once more after a new sign-in.
+ * A login token the broker refuses (401), or one for another person than the Synapse token's (403
+ * SYNAPSE_USER_MISMATCH, as when another user signed in to Synapse since), is discarded, and the request is tried
+ * once more after a new sign-in, which is silent when the user has a session at the login service.
  */
 export async function getUserSignedS3Credentials(
   brokerUrl: string,
@@ -115,7 +117,13 @@ export async function getUserSignedS3Credentials(
       request,
     )
   } catch (e) {
-    if (!isIdentityBrokerError(e) || e.status !== 401) {
+    if (
+      !isIdentityBrokerError(e) ||
+      !(
+        e.status === 401 ||
+        (e.status === 403 && e.code === 'SYNAPSE_USER_MISMATCH')
+      )
+    ) {
       throw e
     }
     clearLoginTokens(await getIdentityBrokerConfig(brokerUrl))

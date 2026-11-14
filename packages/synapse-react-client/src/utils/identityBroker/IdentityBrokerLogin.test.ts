@@ -1,9 +1,14 @@
 import {
   getIdentityBrokerHandlers,
   MOCK_BROKER_URL,
+  MOCK_LOGIN_ISSUER,
   mockIdentityBrokerConfig,
 } from '@/mocks/msw/handlers/identityBrokerHandlers'
 import { server } from '@/mocks/msw/server'
+import {
+  answerSilentSignIns,
+  loginServiceAnswer,
+} from '@/testutils/IdentityBrokerTestUtils'
 import { http, HttpResponse } from 'msw'
 import { clearIdentityBrokerConfigCache } from './IdentityBrokerClient'
 import {
@@ -13,10 +18,14 @@ import {
   getStoredLoginTokens,
   IDENTITY_BROKER_PENDING_LOGIN_STORAGE_KEY_PREFIX,
   IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX,
+  isInteractionRequired,
   LoginRedirectInProgressError,
   LoginServiceError,
   LoginTokens,
+  rememberStoredLoginTokens,
+  signInSilently,
   signInWithPopup,
+  signOutOfLoginServices,
 } from './IdentityBrokerLogin'
 import { computeCodeChallenge } from './pkce'
 
@@ -45,13 +54,45 @@ function tokenEndpointHandler(
   })
 }
 
+const MOCK_END_SESSION_ENDPOINT = `${MOCK_LOGIN_ISSUER}/protocol/openid-connect/logout`
+
+function popupAnsweredAtOnce() {
+  let href = 'about:blank'
+  return {
+    closed: false,
+    close: vi.fn(),
+    location: {
+      get href() {
+        return href
+      },
+      set href(value: string) {
+        // The login service answers at once, as it does when a session exists.
+        href = loginServiceAnswer(new URL(value), { code: 'popup-code' })
+      },
+    },
+  }
+}
+
 describe('IdentityBrokerLogin', () => {
+  let frames: ReturnType<typeof answerSilentSignIns> | undefined
+
   beforeEach(() => {
     sessionStorage.clear()
     clearIdentityBrokerConfigCache()
     server.use(...getIdentityBrokerHandlers())
     vi.mocked(window.open).mockReset()
   })
+
+  afterEach(() => {
+    frames?.restore()
+    frames = undefined
+  })
+
+  function noSessionAtTheLoginService() {
+    frames = answerSilentSignIns(request =>
+      loginServiceAnswer(request, { error: 'login_required' }),
+    )
+  }
 
   it('builds an S256 authorization request for the broker web client', async () => {
     const { url, state } = await createAuthorizationRequest(
@@ -145,13 +186,15 @@ describe('IdentityBrokerLogin', () => {
     expect(params!.get('refresh_token')).toBe('old-refresh')
   })
 
-  it('asks for a sign-in when not interactive and nothing is stored', async () => {
+  it('asks for a sign-in when not interactive and the login service has no session', async () => {
+    noSessionAtTheLoginService()
     await expect(
       getLoginAccessToken(MOCK_BROKER_URL, { interactive: false }),
     ).rejects.toMatchObject({ code: 'LOGIN_REQUIRED' })
   })
 
   it('falls back to a redirect when the popup is blocked', async () => {
+    noSessionAtTheLoginService()
     vi.mocked(window.open).mockReturnValue(null)
     await expect(getLoginAccessToken(MOCK_BROKER_URL)).rejects.toBeInstanceOf(
       LoginRedirectInProgressError,
@@ -163,21 +206,7 @@ describe('IdentityBrokerLogin', () => {
 
   it('signs in with a popup that returns to the app with a code', async () => {
     server.use(tokenEndpointHandler())
-    let href = 'about:blank'
-    const popup = {
-      closed: false,
-      close: vi.fn(),
-      location: {
-        get href() {
-          return href
-        },
-        set href(value: string) {
-          // The login service answers at once, as it does when a session exists.
-          const state = new URL(value).searchParams.get('state')
-          href = `${REDIRECT_URI}?code=popup-code&state=${state}`
-        },
-      },
-    }
+    const popup = popupAnsweredAtOnce()
     vi.mocked(window.open).mockReturnValue(popup as unknown as Window)
 
     const tokens = await signInWithPopup(config, REDIRECT_URI)
@@ -194,6 +223,202 @@ describe('IdentityBrokerLogin', () => {
     } as unknown as Window)
     await expect(signInWithPopup(config, REDIRECT_URI)).rejects.toMatchObject({
       code: 'POPUP_CLOSED',
+    })
+  })
+
+  describe('silent sign-in', () => {
+    it('asks with prompt=none in a hidden frame, exchanges the code, and removes the frame', async () => {
+      let params: URLSearchParams | undefined
+      server.use(tokenEndpointHandler(p => (params = p)))
+      let request: URL | undefined
+      frames = answerSilentSignIns(r => {
+        request = r
+        return loginServiceAnswer(r, { code: 'silent-code' })
+      })
+
+      const tokens = await signInSilently(config, { redirectUri: REDIRECT_URI })
+
+      expect(request!.searchParams.get('prompt')).toBe('none')
+      expect(request!.searchParams.get('client_id')).toBe('identity-broker-web')
+      expect(request!.searchParams.get('redirect_uri')).toBe(REDIRECT_URI)
+      expect(request!.searchParams.get('code_challenge_method')).toBe('S256')
+      const [frame] = frames.frames
+      expect(frame.getAttribute('aria-hidden')).toBe('true')
+      expect(frame.isConnected).toBe(false)
+      expect(params!.get('code')).toBe('silent-code')
+      expect(params!.get('code_verifier')).toMatch(/^[A-Za-z0-9_-]{43}$/)
+      expect(tokens.accessToken).toBe('new-access-token')
+      expect(getStoredLoginTokens(config)?.accessToken).toBe('new-access-token')
+    })
+
+    it('gets the token from the login-service session without showing anything', async () => {
+      server.use(tokenEndpointHandler())
+      frames = answerSilentSignIns(r =>
+        loginServiceAnswer(r, { code: 'silent-code' }),
+      )
+
+      await expect(getLoginAccessToken(MOCK_BROKER_URL)).resolves.toBe(
+        'new-access-token',
+      )
+      expect(window.open).not.toHaveBeenCalled()
+      expect(window.location.assign).not.toHaveBeenCalled()
+    })
+
+    it('shows the login service in a popup only when the user has no session there', async () => {
+      server.use(tokenEndpointHandler())
+      noSessionAtTheLoginService()
+      vi.mocked(window.open).mockReturnValue(
+        popupAnsweredAtOnce() as unknown as Window,
+      )
+
+      await expect(getLoginAccessToken(MOCK_BROKER_URL)).resolves.toBe(
+        'new-access-token',
+      )
+      expect(frames!.frames).toHaveLength(1)
+      expect(window.open).toHaveBeenCalledTimes(1)
+    })
+
+    it('skips the silent sign-in when asked to', async () => {
+      server.use(tokenEndpointHandler())
+      noSessionAtTheLoginService()
+      vi.mocked(window.open).mockReturnValue(
+        popupAnsweredAtOnce() as unknown as Window,
+      )
+
+      await getLoginAccessToken(MOCK_BROKER_URL, { silent: false })
+
+      expect(frames!.frames).toHaveLength(0)
+      expect(window.open).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['login_required', 'interaction_required', 'consent_required'])(
+      'treats %s as needing the user',
+      async error => {
+        frames = answerSilentSignIns(r => loginServiceAnswer(r, { error }))
+        const failure = await signInSilently(config, {
+          redirectUri: REDIRECT_URI,
+        }).catch((e: unknown) => e)
+        expect(failure).toMatchObject({ code: error })
+        expect(isInteractionRequired(failure)).toBe(true)
+      },
+    )
+
+    it('passes on other refusals rather than showing the login service', async () => {
+      frames = answerSilentSignIns(r =>
+        loginServiceAnswer(r, { error: 'unauthorized_client' }),
+      )
+
+      await expect(getLoginAccessToken(MOCK_BROKER_URL)).rejects.toMatchObject({
+        code: 'unauthorized_client',
+      })
+      expect(window.open).not.toHaveBeenCalled()
+    })
+
+    it('gives up after its timeout, which counts as needing the user, and forgets the request', async () => {
+      // No answer: jsdom leaves the frame on about:blank.
+      const failure = await signInSilently(config, {
+        redirectUri: REDIRECT_URI,
+        timeoutMs: 50,
+      }).catch((e: unknown) => e)
+
+      expect(failure).toMatchObject({ code: 'SILENT_TIMEOUT' })
+      expect(isInteractionRequired(failure)).toBe(true)
+      expect(document.querySelector('iframe')).toBeNull()
+      const pending = Object.keys(sessionStorage).filter(key =>
+        key.startsWith(IDENTITY_BROKER_PENDING_LOGIN_STORAGE_KEY_PREFIX),
+      )
+      expect(pending).toEqual([])
+    })
+
+    it('shares one frame between concurrent sign-ins', async () => {
+      server.use(tokenEndpointHandler())
+      frames = answerSilentSignIns(r =>
+        loginServiceAnswer(r, { code: 'silent-code' }),
+      )
+
+      await Promise.all([
+        signInSilently(config, { redirectUri: REDIRECT_URI }),
+        signInSilently(config, { redirectUri: REDIRECT_URI }),
+      ])
+
+      expect(frames.frames).toHaveLength(1)
+    })
+  })
+
+  describe('signing out of the login service', () => {
+    let logouts: URLSearchParams[]
+
+    beforeEach(async () => {
+      server.use(
+        http.get(`${MOCK_LOGIN_ISSUER}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({
+            issuer: MOCK_LOGIN_ISSUER,
+            end_session_endpoint: MOCK_END_SESSION_ENDPOINT,
+          }),
+        ),
+        http.post(MOCK_END_SESSION_ENDPOINT, async ({ request }) => {
+          logouts.push(new URLSearchParams(await request.text()))
+          return new HttpResponse(null, { status: 204 })
+        }),
+      )
+      logouts = []
+      // Earlier tests leave tokens this module remembers.
+      await signOutOfLoginServices()
+      logouts = []
+    })
+
+    it('ends the session with the refresh token, and forgets the tokens', async () => {
+      storeTokens({
+        accessToken: 'a',
+        refreshToken: 'the-refresh-token',
+        expiresAt: Date.now() + 600_000,
+      })
+
+      await signOutOfLoginServices()
+
+      expect(logouts).toHaveLength(1)
+      expect(logouts[0].get('client_id')).toBe('identity-broker-web')
+      expect(logouts[0].get('refresh_token')).toBe('the-refresh-token')
+      expect(sessionStorage.getItem(tokensKey)).toBeNull()
+      await signOutOfLoginServices()
+      expect(logouts).toHaveLength(1)
+    })
+
+    it('still ends the session after sessionStorage was cleared, as the Synapse web client does first', async () => {
+      storeTokens({
+        accessToken: 'a',
+        refreshToken: 'the-refresh-token',
+        expiresAt: Date.now() + 600_000,
+      })
+      rememberStoredLoginTokens()
+      sessionStorage.clear()
+
+      await signOutOfLoginServices()
+
+      expect(logouts.map(l => l.get('refresh_token'))).toEqual([
+        'the-refresh-token',
+      ])
+    })
+
+    it('calls nothing when this tab never signed in to a login service', async () => {
+      await signOutOfLoginServices()
+      expect(logouts).toEqual([])
+    })
+
+    it('carries on when the login service fails', async () => {
+      server.use(
+        http.post(MOCK_END_SESSION_ENDPOINT, () => HttpResponse.error()),
+      )
+      storeTokens({
+        accessToken: 'a',
+        refreshToken: 'r',
+        expiresAt: Date.now() + 600_000,
+      })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      await expect(signOutOfLoginServices()).resolves.toBeUndefined()
+      expect(sessionStorage.getItem(tokensKey)).toBeNull()
+      warn.mockRestore()
     })
   })
 })

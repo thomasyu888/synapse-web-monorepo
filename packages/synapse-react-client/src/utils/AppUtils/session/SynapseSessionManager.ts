@@ -4,6 +4,10 @@ import {
   getEndpoint,
 } from '@/utils/functions/getEndpoint'
 import {
+  rememberStoredLoginTokens,
+  signOutOfLoginServices,
+} from '@/utils/identityBroker/IdentityBrokerLogin'
+import {
   OAuthTokenIntrospectionResponse,
   RealmPrincipal,
   SynapseClient as SynapseOpenApiClient,
@@ -123,6 +127,8 @@ export class SynapseSessionManager {
    * Start the session manager: performs an initial refresh and sets up the periodic refresh interval.
    */
   start(): void {
+    // Kept for signing out of the identity broker's login service, should sessionStorage be cleared first.
+    rememberStoredLoginTokens()
     this.refreshSession()
     this.intervalId = setInterval(() => {
       this.refreshSession()
@@ -229,8 +235,13 @@ export class SynapseSessionManager {
   /**
    * Clear the current session by signing out and initializing an anonymous session.
    * Does NOT handle navigation/reload — the caller is responsible for that.
+   *
+   * If this tab signed in to the identity broker's login service, its session there ends too, so that the next
+   * sign-in through it (a realm with the SAGE_BIONETWORKS provider) asks who the user is. Without such a sign-in,
+   * nothing else is called.
    */
   async clearSession(): Promise<void> {
+    await signOutOfLoginServices()
     await this.initAnonymousUserState()
     await this.refreshSession()
   }

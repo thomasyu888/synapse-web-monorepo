@@ -3,6 +3,11 @@
  * authorization code flow with PKCE (S256). Synapse is not involved: the tokens are the user's proof of identity to
  * the identity broker, so Synapse must never hold or mint them. They are kept in sessionStorage, so they last for the
  * browser tab.
+ *
+ * When Synapse's own sign-in goes through the same login service (its realm's SAGE_BIONETWORKS provider), the user
+ * already has a session there, and the broker's token comes without showing anything: a hidden frame asks with
+ * `prompt=none`. Only when the login service answers that the user must interact (no session) does the sign-in show
+ * it, in a popup or a redirect. Synapse's sign-out ends that session too ({@link signOutOfLoginServices}).
  */
 import {
   getIdentityBrokerConfig,
@@ -26,9 +31,34 @@ export const IDENTITY_BROKER_PENDING_LOGIN_STORAGE_KEY_PREFIX =
  */
 export const DEFAULT_POPUP_REDIRECT_PATH = '/robots.txt'
 
+/*
+ * The hidden frame of a silent sign-in lands on this path. A frame's page must let pages of its own origin frame it:
+ * the Synapse web client's server sends X-Frame-Options SAMEORIGIN for robots.txt (DENY elsewhere).
+ */
+export const DEFAULT_SILENT_REDIRECT_PATH = '/robots.txt'
+
+/** How long a silent sign-in waits for the login service's answer before the sign-in shows the login service */
+export const SILENT_SIGN_IN_TIMEOUT_MS = 10_000
+
+/**
+ * The login service's answers to `prompt=none` that mean the user has to see it (OpenID Connect Core 3.1.2.6): no
+ * session there, or a step only the user can take. A silent sign-in that times out counts too.
+ */
+export const INTERACTION_REQUIRED_ERRORS: readonly string[] = [
+  'login_required',
+  'interaction_required',
+  'consent_required',
+  'account_selection_required',
+  'SILENT_TIMEOUT',
+]
+
+// How long Synapse's sign-out waits for the login service before it carries on
+const SIGN_OUT_TIMEOUT_MS = 3_000
+
 // Renew the access token a little before it expires, so a request does not reach the broker with a stale token.
 const EXPIRY_SKEW_MS = 30_000
 const POPUP_POLL_INTERVAL_MS = 250
+const SILENT_POLL_INTERVAL_MS = 100
 const POPUP_TIMEOUT_MS = 5 * 60_000
 const OIDC_SCOPE = 'openid email'
 
@@ -87,6 +117,12 @@ function tokensStorageKey(issuer: string, clientId: string) {
   return `${IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX}${issuer}|${clientId}`
 }
 
+/*
+ * The tokens this page has seen, by storage key. Synapse's sign-out ends the login-service session with them, and the
+ * Synapse web client clears sessionStorage before it calls the session manager's clearSession.
+ */
+const knownTokens = new Map<string, LoginTokens>()
+
 function pendingLoginStorageKey(state: string) {
   return `${IDENTITY_BROKER_PENDING_LOGIN_STORAGE_KEY_PREFIX}${state}`
 }
@@ -120,9 +156,32 @@ function safeSessionStorageRemove(key: string) {
 export function getStoredLoginTokens(
   config: Pick<IdentityBrokerConfig, 'issuer' | 'webClientId'>,
 ): LoginTokens | null {
-  return safeSessionStorageGet<LoginTokens>(
-    tokensStorageKey(config.issuer, config.webClientId),
-  )
+  const key = tokensStorageKey(config.issuer, config.webClientId)
+  const tokens = safeSessionStorageGet<LoginTokens>(key)
+  if (tokens) {
+    knownTokens.set(key, tokens)
+  }
+  return tokens
+}
+
+/**
+ * Remembers the login-service tokens in sessionStorage, so that {@link signOutOfLoginServices} can still end their
+ * session after sessionStorage has been cleared. The session manager calls it when it starts.
+ */
+export function rememberStoredLoginTokens() {
+  try {
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i)
+      if (key?.startsWith(IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX)) {
+        const tokens = safeSessionStorageGet<LoginTokens>(key)
+        if (tokens) {
+          knownTokens.set(key, tokens)
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Unable to read the login-service tokens', err)
+  }
 }
 
 function storeTokens(
@@ -146,13 +205,16 @@ function storeTokens(
         : previous?.refreshExpiresAt,
   }
   safeSessionStorageSet(tokensStorageKey(issuer, clientId), tokens)
+  knownTokens.set(tokensStorageKey(issuer, clientId), tokens)
   return tokens
 }
 
 export function clearLoginTokens(
   config: Pick<IdentityBrokerConfig, 'issuer' | 'webClientId'>,
 ) {
-  safeSessionStorageRemove(tokensStorageKey(config.issuer, config.webClientId))
+  const key = tokensStorageKey(config.issuer, config.webClientId)
+  safeSessionStorageRemove(key)
+  knownTokens.delete(key)
 }
 
 export function isAccessTokenFresh(
@@ -314,6 +376,125 @@ function defaultPopupRedirectUri() {
   return `${window.location.origin}${DEFAULT_POPUP_REDIRECT_PATH}`
 }
 
+function defaultSilentRedirectUri() {
+  return `${window.location.origin}${DEFAULT_SILENT_REDIRECT_PATH}`
+}
+
+/** True for an error that means the login service has to be shown to the user, rather than a failure */
+export function isInteractionRequired(err: unknown): boolean {
+  return (
+    err instanceof LoginServiceError &&
+    INTERACTION_REQUIRED_ERRORS.includes(err.code)
+  )
+}
+
+const silentSignInsInFlight = new Map<string, Promise<LoginTokens>>()
+
+/**
+ * Signs in without showing anything: asks the login service with `prompt=none` in a hidden frame, which it sends back
+ * to `redirectUri` (same origin) with a code when the user has a session there, as after signing in to Synapse through
+ * it. Concurrent calls share one frame.
+ * @throws LoginServiceError with the login service's error (`login_required` when there is no session), or
+ *   SILENT_TIMEOUT; {@link isInteractionRequired} tells whether showing the login service would help
+ */
+export function signInSilently(
+  config: IdentityBrokerConfig,
+  options: { redirectUri?: string; timeoutMs?: number } = {},
+): Promise<LoginTokens> {
+  const key = tokensStorageKey(config.issuer, config.webClientId)
+  let inFlight = silentSignInsInFlight.get(key)
+  if (!inFlight) {
+    inFlight = runSilentSignIn(
+      config,
+      options.redirectUri ?? defaultSilentRedirectUri(),
+      options.timeoutMs ?? SILENT_SIGN_IN_TIMEOUT_MS,
+    ).finally(() => silentSignInsInFlight.delete(key))
+    silentSignInsInFlight.set(key, inFlight)
+  }
+  return inFlight
+}
+
+async function runSilentSignIn(
+  config: IdentityBrokerConfig,
+  redirectUri: string,
+  timeoutMs: number,
+): Promise<LoginTokens> {
+  const { url, state } = await createAuthorizationRequest(config, redirectUri, {
+    prompt: 'none',
+  })
+  let callbackUrl: URL
+  try {
+    callbackUrl = await waitForFrameCallback(url, redirectUri, state, timeoutMs)
+  } catch (e) {
+    // No answer is coming for this state.
+    safeSessionStorageRemove(pendingLoginStorageKey(state))
+    throw e
+  }
+  const { tokens } = await completeLoginFromCallbackUrl(callbackUrl)
+  return tokens
+}
+
+function waitForFrameCallback(
+  url: string,
+  redirectUri: string,
+  state: string,
+  timeoutMs: number,
+): Promise<URL> {
+  return new Promise<URL>((resolve, reject) => {
+    const frame = document.createElement('iframe')
+    frame.setAttribute('aria-hidden', 'true')
+    frame.tabIndex = -1
+    frame.title = 'Signing in to the login service'
+    Object.assign(frame.style, {
+      position: 'fixed',
+      left: '-1000px',
+      top: '0',
+      width: '0',
+      height: '0',
+      border: '0',
+      visibility: 'hidden',
+    })
+    const startedAt = Date.now()
+    function finish() {
+      clearInterval(timer)
+      frame.removeEventListener('load', check)
+      frame.remove()
+    }
+    function check() {
+      let href: string | undefined
+      try {
+        href = frame.contentWindow?.location.href
+      } catch {
+        // While the frame shows the login service, its location belongs to another origin and cannot be read.
+      }
+      if (href?.startsWith(redirectUri)) {
+        const answer = new URL(href)
+        if (
+          answer.searchParams.get('state') === state &&
+          (answer.searchParams.has('code') || answer.searchParams.has('error'))
+        ) {
+          finish()
+          resolve(answer)
+          return
+        }
+      }
+      if (Date.now() - startedAt > timeoutMs) {
+        finish()
+        reject(
+          new LoginServiceError(
+            'SILENT_TIMEOUT',
+            'The login service did not answer the silent sign-in.',
+          ),
+        )
+      }
+    }
+    const timer = setInterval(check, SILENT_POLL_INTERVAL_MS)
+    frame.addEventListener('load', check)
+    frame.src = url
+    document.body.appendChild(frame)
+  })
+}
+
 /**
  * Signs in in a popup window. When the user already has a session at the login service, the popup closes again
  * without asking anything.
@@ -424,6 +605,12 @@ export type GetLoginAccessTokenOptions = {
   interactive?: boolean
   /** How to show the login service. A blocked popup falls back to a redirect. Default 'popup'. */
   mode?: LoginMode
+  /**
+   * If true, first signs in without showing anything ({@link signInSilently}), and shows the login service only when
+   * it answers that the user must interact. Default true; false when the caller knows that already, so a popup opens
+   * right after the user's click.
+   */
+  silent?: boolean
 }
 
 /**
@@ -436,7 +623,7 @@ export function getLoginAccessToken(
   options: GetLoginAccessTokenOptions = {},
 ): Promise<string> {
   // Concurrent uploads share one sign-in rather than each opening a popup.
-  const key = `${brokerUrl}|${options.interactive ?? true}`
+  const key = `${brokerUrl}|${options.interactive ?? true}|${options.silent ?? true}`
   let inFlight = loginsInFlight.get(key)
   if (!inFlight) {
     inFlight = resolveLoginAccessToken(brokerUrl, options).finally(() =>
@@ -453,7 +640,7 @@ async function resolveLoginAccessToken(
   brokerUrl: string,
   options: GetLoginAccessTokenOptions,
 ): Promise<string> {
-  const { interactive = true, mode = 'popup' } = options
+  const { interactive = true, mode = 'popup', silent = true } = options
   const config = await getIdentityBrokerConfig(brokerUrl)
 
   await completeLoginRedirectIfPresent()
@@ -467,6 +654,16 @@ async function resolveLoginAccessToken(
       return (await refreshLoginTokens(config)).accessToken
     } catch {
       // The login service ended the session; sign in again below.
+    }
+  }
+  if (silent && typeof document !== 'undefined') {
+    try {
+      return (await signInSilently(config)).accessToken
+    } catch (e) {
+      if (!isInteractionRequired(e)) {
+        throw e
+      }
+      // No session at the login service: show it below, if allowed.
     }
   }
   if (!interactive) {
@@ -490,4 +687,59 @@ async function resolveLoginAccessToken(
  */
 export async function signOutOfIdentityBroker(brokerUrl: string) {
   clearLoginTokens(await getIdentityBrokerConfig(brokerUrl))
+}
+
+/**
+ * Ends the user's session at each login service this tab holds tokens of, and forgets the tokens. Synapse's sign-out
+ * calls it, so that the next Synapse sign-in through that login service asks who the user is (and a tester can switch
+ * users). It posts the refresh token and client id to the login service's `end_session_endpoint` (from its OpenID
+ * discovery document), which Keycloak accepts from a public client; it ends the whole session, Synapse's sign-in
+ * included. Does nothing when the tab holds no login-service tokens, so a Synapse without the identity broker signs
+ * out as before. Never throws, and gives up on a login service that has not answered in a few seconds.
+ */
+export async function signOutOfLoginServices(): Promise<void> {
+  rememberStoredLoginTokens()
+  const sessions = [...knownTokens.entries()]
+  for (const [key] of sessions) {
+    safeSessionStorageRemove(key)
+    knownTokens.delete(key)
+  }
+  await Promise.all(
+    sessions.map(async ([key, tokens]) => {
+      const separator = key.lastIndexOf('|')
+      const issuer = key.slice(
+        IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX.length,
+        separator,
+      )
+      const clientId = key.slice(separator + 1)
+      if (!tokens.refreshToken || separator < 0) {
+        return
+      }
+      const abort = new AbortController()
+      const timer = setTimeout(() => abort.abort(), SIGN_OUT_TIMEOUT_MS)
+      try {
+        const discovery = (await (
+          await fetch(`${issuer}/.well-known/openid-configuration`, {
+            signal: abort.signal,
+          })
+        ).json()) as { end_session_endpoint?: string }
+        if (!discovery.end_session_endpoint) {
+          return
+        }
+        await fetch(discovery.end_session_endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: clientId,
+            refresh_token: tokens.refreshToken,
+          }).toString(),
+          signal: abort.signal,
+        })
+      } catch (err) {
+        console.warn(`Could not sign out of the login service ${issuer}`, err)
+      } finally {
+        clearTimeout(timer)
+      }
+    }),
+  )
 }

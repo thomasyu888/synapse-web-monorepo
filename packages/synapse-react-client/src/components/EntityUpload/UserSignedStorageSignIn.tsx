@@ -8,18 +8,20 @@ type UserSignedStorageSignInProps = {
 }
 
 /**
- * For storage that the user signs for with their own AWS identity: shows whether this tab is signed in to the login
- * service the identity broker trusts, with a button to sign in. Signing in from the button keeps the sign-in popup
- * tied to a click, so the browser does not block it.
+ * For storage that the user signs for with their own AWS identity: signs in to the login service the identity broker
+ * trusts without showing anything when the user has a session there (they signed in to Synapse through it), and shows
+ * a button to sign in only when they do not. Signing in from the button keeps the sign-in popup tied to a click, so
+ * the browser does not block it.
  */
 export function UserSignedStorageSignIn(props: UserSignedStorageSignInProps) {
   const { uploadDestination } = props
   const brokerUrl =
     asUserSignedS3UploadDestination(uploadDestination)?.brokerUrl
-  const { isLoading, isSignedIn, signIn, errorMessage } =
+  const { isLoading, isSignedIn, needsSignIn, signIn, errorMessage } =
     useIdentityBrokerLogin({ brokerUrl })
 
-  if (!brokerUrl) {
+  // Nothing to show while signing in silently, nor when that worked: only when the user has to sign in themselves.
+  if (!brokerUrl || (!needsSignIn && !errorMessage)) {
     return <></>
   }
 

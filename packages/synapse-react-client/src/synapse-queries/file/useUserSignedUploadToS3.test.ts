@@ -11,6 +11,10 @@ import {
   mockUserSignedS3UploadDestination,
 } from '@/mocks/msw/handlers/identityBrokerHandlers'
 import { server } from '@/mocks/msw/server'
+import {
+  answerSilentSignIns,
+  loginServiceAnswer,
+} from '@/testutils/IdentityBrokerTestUtils'
 import { createWrapper } from '@/testutils/TestingLibraryUtils'
 import { clearIdentityBrokerConfigCache } from '@/utils/identityBroker/IdentityBrokerClient'
 import { IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX } from '@/utils/identityBroker/IdentityBrokerLogin'
@@ -170,8 +174,7 @@ describe('useUserSignedUploadToS3', () => {
         expiresAt: Date.now() + 600_000,
       }),
     )
-    // After the stored token is discarded there is no refresh token, so the second sign-in goes interactive;
-    // make it a popup that the login service answers at once.
+    // After the stored token is discarded, the second sign-in is silent: the user's session at the login service.
     server.use(
       http.post(`${MOCK_BROKER_URL}/credentials`, ({ request }) =>
         request.headers.get('Authorization') === 'Bearer revoked'
@@ -182,23 +185,40 @@ describe('useUserSignedUploadToS3', () => {
         HttpResponse.json({ access_token: 'fresh', expires_in: 300 }),
       ),
     )
-    let href = 'about:blank'
-    vi.mocked(window.open).mockReturnValue({
-      closed: false,
-      close: vi.fn(),
-      location: {
-        get href() {
-          return href
-        },
-        set href(value: string) {
-          const state = new URL(value).searchParams.get('state')
-          href = `${window.location.origin}/robots.txt?code=c&state=${state}`
-        },
-      },
-    } as unknown as Window)
+    const frames = answerSilentSignIns(r =>
+      loginServiceAnswer(r, { code: 'c' }),
+    )
 
     await upload()
     expect(mockUploadToS3).toHaveBeenCalledTimes(1)
+    expect(frames.frames).toHaveLength(1)
+    expect(window.open).not.toHaveBeenCalled()
+    frames.restore()
+  })
+
+  it('signs in again once when the login token is for someone other than the Synapse user', async () => {
+    // As when another user signed in to Synapse (through the login service) since this tab got its login token.
+    server.use(
+      http.post(`${MOCK_BROKER_URL}/credentials`, ({ request }) =>
+        request.headers.get('Authorization') ===
+        `Bearer ${MOCK_LOGIN_ACCESS_TOKEN}`
+          ? HttpResponse.json(
+              { code: 'SYNAPSE_USER_MISMATCH', reason: 'not the same user' },
+              { status: 403 },
+            )
+          : HttpResponse.json(mockBrokerCredentials('read_write')),
+      ),
+      http.post(mockIdentityBrokerConfig.tokenEndpoint, () =>
+        HttpResponse.json({ access_token: 'current-user', expires_in: 300 }),
+      ),
+    )
+    const frames = answerSilentSignIns(r =>
+      loginServiceAnswer(r, { code: 'c' }),
+    )
+
+    await upload()
+    expect(mockUploadToS3).toHaveBeenCalledTimes(1)
+    frames.restore()
   })
 })
 

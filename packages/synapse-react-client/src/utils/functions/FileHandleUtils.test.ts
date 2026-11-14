@@ -41,6 +41,7 @@ import {
   getFileHandleStorageInfo,
   getStorageLocationName,
   getUploadDestinationString,
+  USER_SIGNED_PROJECT_BUCKET_STORAGE,
   USER_SIGNED_S3_STORAGE_PREFIX,
 } from './FileHandleUtils'
 
@@ -349,7 +350,22 @@ describe('File Handle Utils', () => {
       expect(result).toEqual('s3://myBucket/myKey')
     })
 
-    it('Labels a UserSignedS3UploadDestination as signed by the user', () => {
+    it("Labels a UserSignedS3UploadDestination in the project's own bucket as Synapse storage", () => {
+      const uploadDestination = {
+        ...mockUserSignedS3UploadDestination,
+        bucket: 'sandbox-project-9600001',
+        bucketNamePattern: 'sandbox-project-{projectId}',
+        keyPrefix: '3350396/',
+      } as unknown as UploadDestination
+      expect(getUploadDestinationString(uploadDestination)).toEqual(
+        'Synapse storage (signed by you), one bucket per project: s3://sandbox-project-9600001',
+      )
+      expect(USER_SIGNED_PROJECT_BUCKET_STORAGE).toBe(
+        'Synapse storage (signed by you), one bucket per project',
+      )
+    })
+
+    it("Labels a UserSignedS3UploadDestination in a partner's bucket as signed by the user", () => {
       const uploadDestination = {
         ...mockUserSignedS3UploadDestination,
         baseKey: 'partner',

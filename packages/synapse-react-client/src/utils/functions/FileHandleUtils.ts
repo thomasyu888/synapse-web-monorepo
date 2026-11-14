@@ -21,7 +21,12 @@ import {
 import { asUserSignedS3UploadDestination } from '../identityBroker/UserSignedS3'
 
 const SYNAPSE_STORAGE = 'Synapse Storage'
-/** Files in this storage are written and read only with the user's own AWS credentials, which the browser signs with */
+/*
+ * Files in user-signed storage are written and read only with the user's own AWS credentials, which the browser signs
+ * with. Synapse's own kind gives each project a bucket of its own; a partner's is one bucket for every project.
+ */
+export const USER_SIGNED_PROJECT_BUCKET_STORAGE =
+  'Synapse storage (signed by you), one bucket per project'
 export const USER_SIGNED_S3_STORAGE_PREFIX = 'Signed by you: s3://'
 
 type FileHandleStorageInfo =
@@ -131,6 +136,9 @@ export function getUploadDestinationString(
   const userSignedDestination =
     asUserSignedS3UploadDestination(uploadDestination)
   if (userSignedDestination) {
+    if (userSignedDestination.bucketNamePattern) {
+      return `${USER_SIGNED_PROJECT_BUCKET_STORAGE}: s3://${userSignedDestination.bucket}`
+    }
     return (
       USER_SIGNED_S3_STORAGE_PREFIX +
       userSignedDestination.bucket +

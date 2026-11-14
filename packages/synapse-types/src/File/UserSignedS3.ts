@@ -16,6 +16,9 @@ export type USER_SIGNED_S3_UPLOAD_DESTINATION_CONCRETE_TYPE =
  * A storage location whose objects are written and read only under the user's own AWS identity. Clients get temporary
  * credentials from the identity broker at `brokerUrl` and sign S3 requests themselves; Synapse never presigns them.
  *
+ * Exactly one of `bucketNamePattern` (one bucket per project, which the broker creates; objects under `{userId}/`) and
+ * `bucket` (one bucket, such as a partner's, for every project; objects under `{baseKey/}{projectId}/{userId}/`).
+ *
  * Implements BaseKeyStorageLocationSetting; `uploadType` is S3.
  */
 export interface UserSignedS3StorageLocationSetting {
@@ -27,9 +30,11 @@ export interface UserSignedS3StorageLocationSetting {
   etag?: string
   createdOn?: string
   createdBy?: number
-  /* the bucket to use */
-  bucket: string
-  /* the optional base key, which acts as a prefix or a base folder */
+  /* one bucket for every project, such as a partner's */
+  bucket?: string
+  /* one bucket per project: the name with {projectId} for the project's numeric id, e.g. synapse-prod-project-{projectId} */
+  bucketNamePattern?: string
+  /* the optional base key, which acts as a prefix or a base folder (not with bucketNamePattern) */
   baseKey?: string
   /* the identity broker's base URL, as clients reach it */
   brokerUrl: string
@@ -42,12 +47,15 @@ export interface UserSignedS3StorageLocationSetting {
 }
 
 /**
- * The upload destination of a UserSignedS3StorageLocationSetting. Synapse computes `keyPrefix` for the caller as
- * `{baseKey/}{projectId}/{callerUserId}/`; clients append `{uuid}/{fileName}`.
+ * The upload destination of a UserSignedS3StorageLocationSetting. `bucket` is the project's own bucket when the storage
+ * location has a `bucketNamePattern`, which is then copied here. Synapse computes `keyPrefix` for the caller as
+ * `{callerUserId}/` in a project's own bucket, else `{baseKey/}{projectId}/{callerUserId}/`; clients append
+ * `{uuid}/{fileName}`.
  */
 export interface UserSignedS3UploadDestination extends BaseKeyUploadDestination {
   concreteType: USER_SIGNED_S3_UPLOAD_DESTINATION_CONCRETE_TYPE
   bucket: string
+  bucketNamePattern?: string
   brokerUrl: string
   endpointUrl?: string
   keyPrefix: string

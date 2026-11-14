@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { mergeConfig } from 'vite'
 import { playwright } from '@vitest/browser-playwright'
 import {
@@ -11,6 +12,17 @@ const config = mergeConfig(
   baseConfig,
   mergeConfig(vitestConfig, {
     plugins: [nodePolyfillsPlugin(), ...reactPlugins()],
+    build: {
+      rolldownOptions: {
+        // The app, and the page that hands login-service tokens to the Synapse web client (LoginTokenHandoff).
+        input: {
+          main: fileURLToPath(new URL('./index.html', import.meta.url)),
+          handoff: fileURLToPath(
+            new URL('./identity-broker-handoff.html', import.meta.url),
+          ),
+        },
+      },
+    },
     test: {
       projects: [
         {

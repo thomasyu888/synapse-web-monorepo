@@ -33,6 +33,22 @@
       if (endpointOverride.REPO && endpointOverride.PORTAL) {
         window.SRC_OVERRIDE_ENDPOINT_CONFIG = endpointOverride
       }
+
+      // Login-service mode: Synapse's sign-in goes through the login service the identity broker trusts.
+      const loginService = {
+        identityBrokerUrl: '%VITE_IDENTITY_BROKER_URL%',
+        idpHintParameter: '%VITE_LOGIN_SERVICE_IDP_HINT_PARAMETER%',
+      }
+      // Vite leaves an unset variable's placeholder in place, percent signs included.
+      const isSet = value => value && !value.startsWith('%')
+      if (isSet(loginService.identityBrokerUrl)) {
+        window.SRC_LOGIN_SERVICE_CONFIG = {
+          identityBrokerUrl: loginService.identityBrokerUrl,
+          idpHintParameter: isSet(loginService.idpHintParameter)
+            ? loginService.idpHintParameter
+            : undefined,
+        }
+      }
     </script>
     <script type="module" src="./src/index.tsx"></script>
   </head>

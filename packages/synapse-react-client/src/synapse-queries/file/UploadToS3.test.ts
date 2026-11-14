@@ -50,6 +50,42 @@ describe('UploadToS3', () => {
     expect(mockUploadInstance.done).toHaveBeenCalledTimes(1)
   })
 
+  test('upload with temporary credentials and SSE-KMS', async () => {
+    mockUpload.mockClear()
+    await uploadToS3({
+      blob,
+      fileKey,
+      endpoint: storageEndpoint,
+      accessKey,
+      secretKey,
+      sessionToken: 'fakeSessionToken',
+      bucketName,
+      contentType,
+      sseKms: {
+        kmsKeyArn: 'arn:aws:kms:us-east-1:000000000000:key/fake',
+        encryptionContext: { synapseProjectId: '123' },
+      },
+      abortController,
+    })
+
+    const uploadOptions = mockUpload.mock.calls[0][0]
+    expect(uploadOptions.params).toEqual({
+      Bucket: bucketName,
+      Key: fileKey,
+      ContentType: contentType,
+      Body: blob,
+      ServerSideEncryption: 'aws:kms',
+      SSEKMSKeyId: 'arn:aws:kms:us-east-1:000000000000:key/fake',
+      SSEKMSEncryptionContext: btoa('{"synapseProjectId":"123"}'),
+    })
+    const credentials = await uploadOptions.client.config.credentials()
+    expect(credentials).toMatchObject({
+      accessKeyId: accessKey,
+      secretAccessKey: secretKey,
+      sessionToken: 'fakeSessionToken',
+    })
+  })
+
   test('failed upload', async () => {
     mockUpload.mockImplementation(function () {
       return {

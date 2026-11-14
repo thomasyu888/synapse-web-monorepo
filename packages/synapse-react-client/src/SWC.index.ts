@@ -31,6 +31,10 @@ import { BackendDestinationEnum } from './utils/functions'
 import { xssOptions } from './utils/functions/SanitizeHtmlUtils'
 import { getCurrentCookiePreferences } from './utils/hooks'
 import { SynapseSessionManager } from './utils/AppUtils'
+import {
+  downloadUserSignedFile,
+  getUserSignedStorageForFileEntity,
+} from './utils/identityBroker/downloadUserSignedFile'
 
 // Also include scss in the bundle
 import './style/main.scss'
@@ -262,6 +266,15 @@ const Analytics = {
   sendSearchResultClickedEvent,
 }
 
+/**
+ * For SWC's own download links (the entity page's Download File action): a file in user-signed storage cannot be
+ * served by Synapse, so SWC hands it to `downloadUserSignedFile`, which resolves to false for any other file.
+ */
+const UserSignedStorage = {
+  downloadUserSignedFile,
+  getUserSignedStorageForFileEntity,
+}
+
 // Include the version in the build
 const SynapseReactClientVersion = __SRC_VERSION__
 
@@ -278,4 +291,5 @@ export {
   Palettes,
   xssOptions,
   SynapseSessionManager,
+  UserSignedStorage,
 }

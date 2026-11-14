@@ -5,6 +5,8 @@ import {
 import { FileUploadArgs } from '@/synapse-queries/file/FileUploadArgs'
 import { useDirectUploadToS3 } from '@/synapse-queries/file/useDirectUploadToS3'
 import { useSynapseMultipartUpload } from '@/synapse-queries/file/useSynapseMultipartUpload'
+import { useUserSignedUploadToS3 } from '@/synapse-queries/file/useUserSignedUploadToS3'
+import { asUserSignedS3UploadDestination } from '@/utils/identityBroker/UserSignedS3'
 import {
   instanceOfExternalObjectStoreUploadDestination,
   UploadDestination,
@@ -68,6 +70,11 @@ export type UseUploadFilesReturn = {
 
 export type UseUploadFilesArgs = {
   /**
+   * The container (or FileEntity) being uploaded to. Used when a prepared file names no `parentId` or
+   * `existingEntityId`, for storage that asks the identity broker for upload access to it.
+   */
+  entityId?: string
+  /**
    * Takes precedence over `storageLocationId` if both uploadDestination and storageLocationId are provided.
    */
   uploadDestination?: UploadDestination
@@ -96,6 +103,26 @@ export type UseUploadFilesArgs = {
 
 const STATIC_EMPTY_OBJECT = {}
 
+/**
+ * The entity whose upload access governs this file: its folder, or the FileEntity getting a new version.
+ */
+function getUploadTargetEntityId(
+  preparedFile: BaseFilePreparedForUpload,
+  fallbackEntityId: string | undefined,
+): string {
+  const { parentId, existingEntityId } = preparedFile as {
+    parentId?: string
+    existingEntityId?: string
+  }
+  const target = parentId ?? existingEntityId ?? fallbackEntityId
+  if (!target) {
+    throw new Error(
+      `Can't upload ${preparedFile.file.name} to user-signed storage without the entity it goes in.`,
+    )
+  }
+  return target
+}
+
 // Limit the number of concurrent uploads to avoid overwhelming the browser
 // Note that within one upload operation, multiple parts could be uploaded in parallel
 const limitConcurrentUploads = pLimit(8)
@@ -112,6 +139,7 @@ export function useUploadFiles(
     secretKey = '',
     onUploadComplete,
     onBeforeUpload,
+    entityId,
   } = args
   const storageLocationId =
     uploadDestination?.storageLocationId ??
@@ -146,6 +174,7 @@ export function useUploadFiles(
 
   const { mutateAsync: uploadFile } = useSynapseMultipartUpload()
   const { mutateAsync: uploadFileDirectlyToS3 } = useDirectUploadToS3()
+  const { mutateAsync: uploadFileToUserSignedS3 } = useUserSignedUploadToS3()
 
   const uploadPreparedFile = useCallback(
     async function uploadPreparedFile(
@@ -174,8 +203,17 @@ export function useUploadFiles(
           },
         }
 
+        const userSignedDestination =
+          asUserSignedS3UploadDestination(uploadDestination)
         let newFileHandleId: string
-        if (
+        if (userSignedDestination) {
+          const fileHandle = await uploadFileToUserSignedS3({
+            ...uploadArgs,
+            uploadDestination: userSignedDestination,
+            entityId: getUploadTargetEntityId(preparedFile, entityId),
+          })
+          newFileHandleId = fileHandle.id!
+        } else if (
           uploadDestination &&
           instanceOfExternalObjectStoreUploadDestination(uploadDestination) &&
           uploadDestination.endpointUrl != null
@@ -212,6 +250,8 @@ export function useUploadFiles(
       setProgress,
       setIsUploading,
       uploadFileDirectlyToS3,
+      uploadFileToUserSignedS3,
+      entityId,
       accessKey,
       secretKey,
       uploadFile,

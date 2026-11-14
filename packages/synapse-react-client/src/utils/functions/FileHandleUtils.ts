@@ -18,8 +18,11 @@ import {
   S3_FILE_HANDLE_CONCRETE_TYPE_VALUE,
   UploadType,
 } from '@sage-bionetworks/synapse-types'
+import { asUserSignedS3UploadDestination } from '../identityBroker/UserSignedS3'
 
 const SYNAPSE_STORAGE = 'Synapse Storage'
+/** Files in this storage are written and read only with the user's own AWS credentials, which the browser signs with */
+export const USER_SIGNED_S3_STORAGE_PREFIX = 'Signed by you: s3://'
 
 type FileHandleStorageInfo =
   | {
@@ -125,6 +128,16 @@ export function getUploadDestinationString(
   uploadDestination: UploadDestination,
 ) {
   let uploadDestinationString = ''
+  const userSignedDestination =
+    asUserSignedS3UploadDestination(uploadDestination)
+  if (userSignedDestination) {
+    return (
+      USER_SIGNED_S3_STORAGE_PREFIX +
+      userSignedDestination.bucket +
+      '/' +
+      (userSignedDestination.baseKey ?? '')
+    )
+  }
   if (uploadDestination) {
     switch (uploadDestination.concreteType) {
       case 'org.sagebionetworks.repo.model.file.S3UploadDestination':

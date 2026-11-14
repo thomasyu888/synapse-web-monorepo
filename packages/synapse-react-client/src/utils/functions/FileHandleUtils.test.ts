@@ -11,6 +11,7 @@ import {
   mockS3UploadDestination,
 } from '@/mocks/mock_upload_destination'
 import { MOCK_USER_ID } from '@/mocks/user/mock_user_profile'
+import { mockUserSignedS3UploadDestination } from '@/mocks/msw/handlers/identityBrokerHandlers'
 import { SYNAPSE_STORAGE_LOCATION_ID } from '@/synapse-client'
 import {
   EntityType,
@@ -18,6 +19,7 @@ import {
   ExternalObjectStoreUploadDestination,
   ExternalS3UploadDestination,
   ExternalUploadDestination,
+  UploadDestination,
   UploadType,
 } from '@sage-bionetworks/synapse-client'
 import {
@@ -39,6 +41,7 @@ import {
   getFileHandleStorageInfo,
   getStorageLocationName,
   getUploadDestinationString,
+  USER_SIGNED_S3_STORAGE_PREFIX,
 } from './FileHandleUtils'
 
 describe('File Handle Utils', () => {
@@ -344,6 +347,17 @@ describe('File Handle Utils', () => {
       }
       const result = getUploadDestinationString(uploadDestination)
       expect(result).toEqual('s3://myBucket/myKey')
+    })
+
+    it('Labels a UserSignedS3UploadDestination as signed by the user', () => {
+      const uploadDestination = {
+        ...mockUserSignedS3UploadDestination,
+        baseKey: 'partner',
+      } as unknown as UploadDestination
+      expect(getUploadDestinationString(uploadDestination)).toEqual(
+        `${USER_SIGNED_S3_STORAGE_PREFIX}${mockUserSignedS3UploadDestination.bucket}/partner`,
+      )
+      expect(USER_SIGNED_S3_STORAGE_PREFIX).toBe('Signed by you: s3://')
     })
 
     it('Returns a gs path for an ExternalGoogleCloudUploadDestination', () => {

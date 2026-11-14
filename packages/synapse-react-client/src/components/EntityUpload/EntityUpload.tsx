@@ -21,6 +21,7 @@ import { displayToast } from '../ToastMessage/ToastMessage'
 import { EntityUploadPromptDialog } from './EntityUploadPromptDialog'
 import { ExternalObjectStoreCredentialsForm } from './ExternalObjectStoreCredentialsForm'
 import { ProjectStorageLimitAlert } from './ProjectStorageLimitAlert'
+import { UserSignedStorageSignIn } from './UserSignedStorageSignIn'
 
 export type EntityUploadProps = {
   /** The ID of the entity to upload to. If this is a container, file(s) will be added as children. If this is a
@@ -124,6 +125,7 @@ export const EntityUpload = forwardRef(function EntityUpload(
         secretKey={secretKey}
         setSecretKey={setSecretKey}
       />
+      <UserSignedStorageSignIn uploadDestination={uploadDestination} />
       <UploadFilePanel
         onUploadFileList={uploadFileList}
         allowMultipleFiles={!isFileEntity}

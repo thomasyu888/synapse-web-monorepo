@@ -2,9 +2,11 @@ import {
   mockExternalObjectStoreUploadDestination,
   mockS3UploadDestination,
 } from '@/mocks/mock_upload_destination'
+import { mockUserSignedS3UploadDestination } from '@/mocks/msw/handlers/identityBrokerHandlers'
 import { SYNAPSE_STORAGE_LOCATION_ID } from '@/synapse-client'
 import { useDirectUploadToS3 } from '@/synapse-queries/file/useDirectUploadToS3'
 import { useSynapseMultipartUpload } from '@/synapse-queries/file/useSynapseMultipartUpload'
+import { useUserSignedUploadToS3 } from '@/synapse-queries/file/useUserSignedUploadToS3'
 import { createWrapper } from '@/testutils/TestingLibraryUtils'
 import {
   BaseFileUploadArgs,
@@ -25,7 +27,14 @@ vi.mock('@/synapse-queries/file/useDirectUploadToS3', () => {
   }
 })
 
+vi.mock('@/synapse-queries/file/useUserSignedUploadToS3', () => {
+  return {
+    useUserSignedUploadToS3: vi.fn(),
+  }
+})
+
 const mockUseSynapseMultipartUpload = vi.mocked(useSynapseMultipartUpload)
+const mockUseUserSignedUpload = vi.mocked(useUserSignedUploadToS3)
 const mockUseDirectS3Upload = vi.mocked(useDirectUploadToS3)
 
 /**
@@ -48,6 +57,12 @@ function setMultipartUploadMock(mock: ReturnType<typeof createMutationMock>) {
 function setDirectS3UploadMock(mock: ReturnType<typeof createMutationMock>) {
   mockUseDirectS3Upload.mockReturnValue(
     mock as unknown as ReturnType<typeof useDirectUploadToS3>,
+  )
+}
+
+function setUserSignedUploadMock(mock: ReturnType<typeof createMutationMock>) {
+  mockUseUserSignedUpload.mockReturnValue(
+    mock as unknown as ReturnType<typeof useUserSignedUploadToS3>,
   )
 }
 
@@ -84,6 +99,7 @@ describe('useUploadFiles', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    setUserSignedUploadMock(createMutationMock())
   })
 
   test.each<{ name: string; args: Partial<UseUploadFilesArgs> }>([
@@ -218,6 +234,109 @@ describe('useUploadFiles', () => {
     })
 
     expect(hook.current.state).toBe('COMPLETE')
+  })
+
+  test.each<{
+    name: string
+    preparedFile: BaseFileUploadArgs & {
+      parentId?: string
+      existingEntityId?: string
+    }
+    expectedEntityId: string
+  }>([
+    {
+      name: 'a new file, with credentials for its folder',
+      preparedFile: { file: file1, parentId: 'syn456' },
+      expectedEntityId: 'syn456',
+    },
+    {
+      name: 'a new version, with credentials for the FileEntity',
+      preparedFile: { file: file1, existingEntityId: 'syn789' },
+      expectedEntityId: 'syn789',
+    },
+    {
+      name: 'a file without a parent, with credentials for the upload target',
+      preparedFile: { file: file1 },
+      expectedEntityId: 'syn123',
+    },
+  ])(
+    'upload $name into user-signed storage',
+    async ({ preparedFile, expectedEntityId }) => {
+      setMultipartUploadMock(createMutationMock())
+      setDirectS3UploadMock(createMutationMock())
+      const useUserSignedUploadReturn = createMutationMock({
+        id: createdFileHandleId1,
+      })
+      setUserSignedUploadMock(useUserSignedUploadReturn)
+
+      const { result: hook } = renderHook({
+        uploadDestination:
+          mockUserSignedS3UploadDestination as unknown as UseUploadFilesArgs['uploadDestination'],
+        entityId: 'syn123',
+      })
+
+      await waitFor(() => {
+        expect(hook.current.startUpload).toBeDefined()
+      })
+
+      act(() => {
+        hook.current.startUpload(preparedFile)
+      })
+
+      await waitFor(() => {
+        expect(useUserSignedUploadReturn.mutateAsync).toHaveBeenCalledWith({
+          fileName: file1.name,
+          blob: file1,
+          storageLocationId:
+            mockUserSignedS3UploadDestination.storageLocationId,
+          contentType: 'text/plain',
+          progressCallback: expect.any(Function),
+          abortController: expect.any(AbortController),
+          onMd5Computed: expect.any(Function),
+          uploadDestination: mockUserSignedS3UploadDestination,
+          entityId: expectedEntityId,
+        })
+        expect(mockOnUploadComplete).toHaveBeenCalledExactlyOnceWith(
+          preparedFile,
+          createdFileHandleId1,
+        )
+      })
+      expect(mockUseSynapseMultipartUpload().mutateAsync).not.toHaveBeenCalled()
+      expect(mockUseDirectS3Upload().mutateAsync).not.toHaveBeenCalled()
+      expect(hook.current.state).toBe('COMPLETE')
+    },
+  )
+
+  test('a failed user-signed upload marks the file as failed', async () => {
+    setMultipartUploadMock(createMutationMock())
+    setDirectS3UploadMock(createMutationMock())
+    const useUserSignedUploadReturn = createMutationMock()
+    useUserSignedUploadReturn.mutateAsync.mockRejectedValue(
+      new Error('Synapse does not allow you this access to the file.'),
+    )
+    setUserSignedUploadMock(useUserSignedUploadReturn)
+
+    const { result: hook } = renderHook({
+      uploadDestination:
+        mockUserSignedS3UploadDestination as unknown as UseUploadFilesArgs['uploadDestination'],
+    })
+    await waitFor(() => {
+      expect(hook.current.startUpload).toBeDefined()
+    })
+    act(() => {
+      hook.current.startUpload({
+        file: file1,
+        parentId: 'syn456',
+      } as BaseFileUploadArgs)
+    })
+
+    await waitFor(() => {
+      expect(hook.current.uploadProgress[0].status).toBe('FAILED')
+      expect(hook.current.uploadProgress[0].failureReason).toBe(
+        'Synapse does not allow you this access to the file.',
+      )
+    })
+    expect(mockOnUploadComplete).not.toHaveBeenCalled()
   })
 
   test('upload multiple files into Synapse Storage via Synapse multipart upload', async () => {

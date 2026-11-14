@@ -204,6 +204,7 @@ export function useUploadFileEntities(
     uploadProgress,
     bytesPendingUpload,
   } = useUploadFiles({
+    entityId: containerOrEntityId,
     onBeforeUpload,
     storageLocationId,
     uploadDestination,

@@ -9,5 +9,7 @@ export type FileResult = {
   // Null if the request.includePreSignedURLs=false.
   previewPreSignedURL?: string // A pre-signed URL to download the preview of requested file.
   // Null if the request.includePreviewPreSignedURLs=false.
-  failureCode?: 'NOT_FOUND' | 'UNAUTHORIZED' // Failure code for a files that cannot be downloaded.
+  failureCode?: 'NOT_FOUND' | 'UNAUTHORIZED' | 'USER_SIGNED_STORAGE' // Failure code for a files that cannot be downloaded.
+  // Why the file cannot be downloaded. For USER_SIGNED_STORAGE: "USER_SIGNED_STORAGE: request credentials from <brokerUrl>".
+  failureReason?: string
 }

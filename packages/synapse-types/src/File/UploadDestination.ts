@@ -1,4 +1,5 @@
 import { ProjectStorageLocationUsage } from '../ProjectStorage'
+import type { USER_SIGNED_S3_UPLOAD_DESTINATION_CONCRETE_TYPE } from './UserSignedS3'
 
 /**
  * The upload destination contains information to start an upload of a file generated according to the underlying StorageLocationSetting.
@@ -57,6 +58,7 @@ export interface BaseKeyUploadDestination extends UploadDestination {
   concreteType:
     | StsUploadDestination['concreteType']
     | ExternalGoogleCloudUploadDestination['concreteType']
+    | USER_SIGNED_S3_UPLOAD_DESTINATION_CONCRETE_TYPE
   /* the optional base key, which acts as a prefix or a base folder */
   baseKey: string
 }

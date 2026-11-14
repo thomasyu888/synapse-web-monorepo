@@ -1,11 +1,14 @@
 import {
   getIdentityBrokerHandlers,
+  getLoginServiceDirectLoginHandlers,
   MOCK_BROKER_URL,
+  MOCK_DIRECT_LOGIN_CLIENT_ID,
   MOCK_LOGIN_ISSUER,
   mockIdentityBrokerConfig,
 } from '@/mocks/msw/handlers/identityBrokerHandlers'
 import { server } from '@/mocks/msw/server'
 import {
+  answerLoginFrames,
   answerSilentSignIns,
   loginServiceAnswer,
 } from '@/testutils/IdentityBrokerTestUtils'
@@ -27,6 +30,11 @@ import {
   signInWithPopup,
   signOutOfLoginServices,
 } from './IdentityBrokerLogin'
+import {
+  LOGIN_TOKEN_HANDOFF_PATH,
+  LOGIN_TOKEN_HANDOFF_STORAGE_KEY_PREFIX,
+  storeLoginTokensForHandoff,
+} from './LoginTokenHandoff'
 import { computeCodeChallenge } from './pkce'
 
 const config = mockIdentityBrokerConfig
@@ -419,6 +427,164 @@ describe('IdentityBrokerLogin', () => {
       await expect(signOutOfLoginServices()).resolves.toBeUndefined()
       expect(sessionStorage.getItem(tokensKey)).toBeNull()
       warn.mockRestore()
+    })
+  })
+
+  describe("a password sign-in on Synapse's sign-in site", () => {
+    const SYNAPSE_TOKEN = 'synapse-access-token'
+    const handoffKey = `${LOGIN_TOKEN_HANDOFF_STORAGE_KEY_PREFIX}${config.issuer}|${MOCK_DIRECT_LOGIN_CLIENT_ID}`
+    let logouts: URLSearchParams[]
+    let tokenRequests: URLSearchParams[]
+
+    // What the sign-in site keeps for the web client after a password sign-in to the Synapse session SYNAPSE_TOKEN.
+    function signedInOnTheSignInSite(overrides: Partial<LoginTokens> = {}) {
+      return storeLoginTokensForHandoff(
+        { issuer: config.issuer, clientId: MOCK_DIRECT_LOGIN_CLIENT_ID },
+        {
+          accessToken: 'handed-over-access-token',
+          refreshToken: 'handed-over-refresh-token',
+          expiresAt: Date.now() + 600_000,
+          clientId: MOCK_DIRECT_LOGIN_CLIENT_ID,
+          ...overrides,
+        },
+        SYNAPSE_TOKEN,
+      )
+    }
+
+    function hubFrames() {
+      return frames!.frames.filter(
+        f => new URL(f.src).pathname === LOGIN_TOKEN_HANDOFF_PATH,
+      )
+    }
+
+    beforeEach(async () => {
+      server.use(
+        ...getLoginServiceDirectLoginHandlers({
+          onTokenRequest: p => tokenRequests.push(p),
+        }),
+        http.get(`${MOCK_LOGIN_ISSUER}/.well-known/openid-configuration`, () =>
+          HttpResponse.json({
+            end_session_endpoint: MOCK_END_SESSION_ENDPOINT,
+          }),
+        ),
+        http.post(MOCK_END_SESSION_ENDPOINT, async ({ request }) => {
+          logouts.push(new URLSearchParams(await request.text()))
+          return new HttpResponse(null, { status: 204 })
+        }),
+      )
+      localStorage.clear()
+      logouts = []
+      tokenRequests = []
+      // Earlier tests leave tokens and hubs this module remembers.
+      const reset = answerLoginFrames({})
+      await signOutOfLoginServices()
+      reset.restore()
+      logouts = []
+    })
+
+    it('takes over the tokens kept for this Synapse session, with no silent sign-in and no popup', async () => {
+      await signedInOnTheSignInSite()
+      frames = answerLoginFrames({
+        silent: () => {
+          throw new Error('no silent sign-in expected')
+        },
+      })
+
+      await expect(
+        getLoginAccessToken(MOCK_BROKER_URL, {
+          synapseAccessToken: SYNAPSE_TOKEN,
+        }),
+      ).resolves.toBe('handed-over-access-token')
+
+      expect(hubFrames()).toHaveLength(1)
+      expect(frames.frames).toHaveLength(1)
+      expect(window.open).not.toHaveBeenCalled()
+      expect(getStoredLoginTokens(config)).toMatchObject({
+        refreshToken: 'handed-over-refresh-token',
+        clientId: MOCK_DIRECT_LOGIN_CLIENT_ID,
+      })
+    })
+
+    it('refreshes handed-over tokens as the client they were issued to', async () => {
+      await signedInOnTheSignInSite({ expiresAt: Date.now() - 1 })
+      frames = answerLoginFrames({})
+
+      await expect(
+        getLoginAccessToken(MOCK_BROKER_URL, {
+          synapseAccessToken: SYNAPSE_TOKEN,
+        }),
+      ).resolves.toBe('refresh_token-access-token')
+
+      expect(tokenRequests).toHaveLength(1)
+      expect(tokenRequests[0].get('grant_type')).toBe('refresh_token')
+      expect(tokenRequests[0].get('client_id')).toBe(
+        MOCK_DIRECT_LOGIN_CLIENT_ID,
+      )
+      expect(tokenRequests[0].get('refresh_token')).toBe(
+        'handed-over-refresh-token',
+      )
+    })
+
+    it('signs in silently, as before, when the sign-in site kept nothing for this session', async () => {
+      await signedInOnTheSignInSite()
+      server.use(tokenEndpointHandler())
+      frames = answerLoginFrames({
+        silent: request => loginServiceAnswer(request, { code: 'silent-code' }),
+      })
+
+      await expect(
+        getLoginAccessToken(MOCK_BROKER_URL, {
+          synapseAccessToken: 'another-synapse-session',
+        }),
+      ).resolves.toBe('new-access-token')
+
+      expect(hubFrames()).toHaveLength(1)
+      expect(frames.frames).toHaveLength(2)
+      // Tokens of another session are of no use to anyone.
+      expect(localStorage.getItem(handoffKey)).toBeNull()
+    })
+
+    it('does not ask the sign-in site without the Synapse token', async () => {
+      await signedInOnTheSignInSite()
+      server.use(tokenEndpointHandler())
+      frames = answerLoginFrames({
+        silent: request => loginServiceAnswer(request, { code: 'silent-code' }),
+      })
+
+      await getLoginAccessToken(MOCK_BROKER_URL)
+
+      expect(hubFrames()).toHaveLength(0)
+    })
+
+    it("ends a handed-over session once, as its client, and has the sign-in site's hub drop its copy", async () => {
+      await signedInOnTheSignInSite()
+      frames = answerLoginFrames({})
+      await getLoginAccessToken(MOCK_BROKER_URL, {
+        synapseAccessToken: SYNAPSE_TOKEN,
+      })
+      // The web client clears sessionStorage before it signs out.
+      sessionStorage.clear()
+
+      await signOutOfLoginServices()
+
+      expect(logouts).toHaveLength(1)
+      expect(logouts[0].get('client_id')).toBe(MOCK_DIRECT_LOGIN_CLIENT_ID)
+      expect(logouts[0].get('refresh_token')).toBe('handed-over-refresh-token')
+      expect(hubFrames()).toHaveLength(2)
+      expect(localStorage.getItem(handoffKey)).toBeNull()
+    })
+
+    it('on the sign-in site, ends the session of the tokens it kept, and forgets them', async () => {
+      await signedInOnTheSignInSite()
+      frames = answerLoginFrames({})
+
+      await signOutOfLoginServices()
+
+      expect(logouts.map(l => l.get('client_id'))).toEqual([
+        MOCK_DIRECT_LOGIN_CLIENT_ID,
+      ])
+      expect(localStorage.getItem(handoffKey)).toBeNull()
+      expect(hubFrames()).toHaveLength(0)
     })
   })
 })

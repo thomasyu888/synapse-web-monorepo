@@ -20,6 +20,11 @@ export type UseIdentityBrokerLoginOptions = {
    * service, as after signing in to Synapse through it. Otherwise only `signIn` signs in.
    */
   signInSilentlyOnMount?: boolean
+  /**
+   * The user's Synapse access token. With it, the sign-in on mount also takes over the tokens of a password sign-in to
+   * this Synapse session on Synapse's sign-in site.
+   */
+  synapseAccessToken?: string
   onSignInComplete?: () => void
   onError?: (err: unknown) => void
 }
@@ -52,6 +57,7 @@ export default function useIdentityBrokerLogin(
     brokerUrl,
     mode = 'popup',
     signInSilentlyOnMount = true,
+    synapseAccessToken,
     onSignInComplete,
     onError,
   } = opts
@@ -99,7 +105,10 @@ export default function useIdentityBrokerLogin(
         if (!completed && signInSilentlyOnMount) {
           try {
             // A stored or refreshed token, or one from the login service's session; never shows anything.
-            await getLoginAccessToken(brokerUrl, { interactive: false })
+            await getLoginAccessToken(brokerUrl, {
+              interactive: false,
+              synapseAccessToken,
+            })
           } catch (e) {
             if (
               !(e instanceof LoginServiceError && e.code === 'LOGIN_REQUIRED')
@@ -118,9 +127,10 @@ export default function useIdentityBrokerLogin(
         handleError(err)
       })
       .finally(() => setIsLoading(false))
-    // Only on mount (and when the broker changes): the redirect's code is in the URL the page loaded with.
+    // Only on mount (and when the broker or the Synapse session changes): the redirect's code is in the URL the page
+    // loaded with.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [brokerUrl])
+  }, [brokerUrl, synapseAccessToken])
 
   const signIn = useCallback(() => {
     if (!brokerUrl) {

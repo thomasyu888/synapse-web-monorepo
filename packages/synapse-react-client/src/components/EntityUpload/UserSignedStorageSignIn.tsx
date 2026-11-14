@@ -1,3 +1,4 @@
+import { useSynapseContext } from '@/utils/context/SynapseContext'
 import useIdentityBrokerLogin from '@/utils/hooks/useIdentityBrokerLogin'
 import { asUserSignedS3UploadDestination } from '@/utils/identityBroker/UserSignedS3'
 import { Alert, Button, Stack, Typography } from '@mui/material'
@@ -15,10 +16,11 @@ type UserSignedStorageSignInProps = {
  */
 export function UserSignedStorageSignIn(props: UserSignedStorageSignInProps) {
   const { uploadDestination } = props
+  const { accessToken } = useSynapseContext()
   const brokerUrl =
     asUserSignedS3UploadDestination(uploadDestination)?.brokerUrl
   const { isLoading, isSignedIn, needsSignIn, signIn, errorMessage } =
-    useIdentityBrokerLogin({ brokerUrl })
+    useIdentityBrokerLogin({ brokerUrl, synapseAccessToken: accessToken })
 
   // Nothing to show while signing in silently, nor when that worked: only when the user has to sign in themselves.
   if (!brokerUrl || (!needsSignIn && !errorMessage)) {

@@ -7,6 +7,7 @@ import {
   BrokerCredentials,
   IdentityBrokerConfig,
 } from '@/utils/identityBroker/IdentityBrokerClient'
+import { base64UrlEncode } from '@/utils/identityBroker/pkce'
 
 // Fake values only: nothing here points at a real login service, broker or AWS account.
 export const MOCK_BROKER_URL = 'http://broker.test/identity-broker/v1'
@@ -75,6 +76,96 @@ export function getIdentityBrokerHandlers(brokerUrl = MOCK_BROKER_URL) {
         permission: 'read_only' | 'read_write'
       }
       return HttpResponse.json(mockBrokerCredentials(body.permission))
+    }),
+  ]
+}
+
+export const MOCK_DIRECT_LOGIN_CLIENT_ID = 'synapse-web'
+
+/** The broker's config where Synapse's sign-in site signs people in to the login service with their password */
+export const mockIdentityBrokerConfigWithDirectLogin: IdentityBrokerConfig = {
+  ...mockIdentityBrokerConfig,
+  directLoginClientId: MOCK_DIRECT_LOGIN_CLIENT_ID,
+}
+
+/** A user of the mock login service; fake credentials only */
+export const MOCK_LOGIN_SERVICE_USER = {
+  username: 'alice',
+  password: 'fake-password',
+  email: 'alice@example.org',
+}
+
+function base64UrlJson(value: unknown) {
+  return base64UrlEncode(new TextEncoder().encode(JSON.stringify(value)))
+}
+
+/** A JWT-shaped ID token with the given claims and no real signature */
+export function mockIdToken(claims: Record<string, unknown>) {
+  return `${base64UrlJson({ alg: 'none', typ: 'JWT' })}.${base64UrlJson({
+    iss: MOCK_LOGIN_ISSUER,
+    aud: MOCK_DIRECT_LOGIN_CLIENT_ID,
+    ...claims,
+  })}.fake-signature`
+}
+
+export type MockDirectLoginOptions = {
+  brokerUrl?: string
+  emailVerified?: boolean
+  /** Called with each request's form parameters */
+  onTokenRequest?: (params: URLSearchParams) => void
+}
+
+/**
+ * The broker's config with a direct-login client, and the login service's token endpoint: the password grant for
+ * {@link MOCK_LOGIN_SERVICE_USER} (`invalid_grant` for anyone else), and the refresh grant.
+ */
+export function getLoginServiceDirectLoginHandlers(
+  options: MockDirectLoginOptions = {},
+) {
+  const {
+    brokerUrl = MOCK_BROKER_URL,
+    emailVerified = true,
+    onTokenRequest,
+  } = options
+  const config = mockIdentityBrokerConfigWithDirectLogin
+  return [
+    http.get(`${brokerUrl}/config`, () => HttpResponse.json(config)),
+    http.post(config.tokenEndpoint, async ({ request }) => {
+      const params = new URLSearchParams(await request.text())
+      onTokenRequest?.(params)
+      const grant = params.get('grant_type')
+      const user = MOCK_LOGIN_SERVICE_USER
+      if (
+        grant === 'password' &&
+        (params.get('username') !== user.username ||
+          params.get('password') !== user.password)
+      ) {
+        return HttpResponse.json(
+          {
+            error: 'invalid_grant',
+            error_description: 'Invalid user credentials',
+          },
+          { status: 401 },
+        )
+      }
+      if (grant !== 'password' && grant !== 'refresh_token') {
+        return HttpResponse.json(
+          { error: 'unsupported_grant_type' },
+          { status: 400 },
+        )
+      }
+      return HttpResponse.json({
+        access_token: `${grant}-access-token`,
+        expires_in: 900,
+        refresh_token: `${grant}-refresh-token`,
+        refresh_expires_in: 36000,
+        token_type: 'Bearer',
+        id_token: mockIdToken({
+          sub: 'login-service-subject',
+          email: user.email,
+          email_verified: emailVerified,
+        }),
+      })
     }),
   ]
 }

@@ -18,6 +18,10 @@ import {
   hasArcusProvider,
   hasSageBionetworksProvider,
 } from '@/utils/functions/RealmUtils'
+import {
+  getLoginServiceSettingsForRealm,
+  withIdentityProviderHint,
+} from '@/utils/identityBroker/LoginServiceSettings'
 
 type AuthenticationMethodSelectionProps = {
   ssoRedirectUrl?: string
@@ -48,8 +52,11 @@ export default function AuthenticationMethodSelection(
     showRASLogin,
   } = props
 
+  // In login-service mode, the realm's SAGE_BIONETWORKS provider stands behind every button rather than being the only one.
+  const loginService = getLoginServiceSettingsForRealm(realm)
   const showArcusSSOButtonOnly = hasArcusProvider(realm)
-  const showSageBionetworksSSOButtonOnly = hasSageBionetworksProvider(realm)
+  const showSageBionetworksSSOButtonOnly =
+    hasSageBionetworksProvider(realm) && !loginService
 
   const isSingleIdpOnly =
     showArcusSSOButtonOnly || showSageBionetworksSSOButtonOnly
@@ -61,13 +68,23 @@ export default function AuthenticationMethodSelection(
     }
 
     event.preventDefault()
+    // In login-service mode, Synapse signs in with the login service, which sends the user on to the chosen provider.
+    const synapseProvider = loginService
+      ? OAUTH2_PROVIDERS.SAGE_BIONETWORKS
+      : provider
     const redirectUrl = ssoRedirectUrl
-      ? `${ssoRedirectUrl}${provider}`
-      : `${SynapseClient.getRootURL()}?provider=${provider}`
-    SynapseClient.oAuthUrlRequest(provider, redirectUrl, stateWithCSRF)
+      ? `${ssoRedirectUrl}${synapseProvider}`
+      : `${SynapseClient.getRootURL()}?provider=${synapseProvider}`
+    SynapseClient.oAuthUrlRequest(synapseProvider, redirectUrl, stateWithCSRF)
       .then(data => {
         // Send the user to the authorization URL
-        window.location.href = data.authorizationUrl
+        window.location.href = loginService
+          ? withIdentityProviderHint(
+              data.authorizationUrl,
+              provider,
+              loginService,
+            )
+          : data.authorizationUrl
       })
       .catch((err: SynapseClientError) => {
         console.log('Error on oAuth url ', err)

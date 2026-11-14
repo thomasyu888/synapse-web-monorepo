@@ -68,6 +68,7 @@ export default function StandaloneLoginForm(props: StandaloneLoginFormProps) {
     sessionCallback,
     twoFaErrorResponse: props.twoFactorAuthenticationRequired,
     onTwoFactorAuthRequired,
+    realm,
   })
 
   return (

@@ -1,4 +1,5 @@
 import {
+  base64UrlDecode,
   base64UrlEncode,
   computeCodeChallenge,
   generateCodeVerifier,
@@ -35,5 +36,13 @@ describe('pkce', () => {
 
   it('makes random states', () => {
     expect(generateState()).not.toBe(generateState())
+  })
+
+  it('decodes what it encodes, with or without padding', () => {
+    // 0xfb 0xff encodes to "-_8" in BASE64URL ("+/8=" in plain base64)
+    const bytes = new Uint8Array([0xfb, 0xff, 0x00, 0x7f])
+    expect(base64UrlDecode(base64UrlEncode(bytes))).toEqual(bytes)
+    expect(base64UrlDecode('-_8')).toEqual(new Uint8Array([0xfb, 0xff]))
+    expect(base64UrlDecode('-_8=')).toEqual(new Uint8Array([0xfb, 0xff]))
   })
 })

@@ -14,8 +14,15 @@ import {
 } from '@sage-bionetworks/synapse-types'
 import { useMutation } from '@tanstack/react-query'
 import { noop } from 'lodash-es'
-import { Dispatch, SetStateAction, useEffect, useState } from 'react'
+import { Dispatch, SetStateAction, useEffect, useRef, useState } from 'react'
+import { Realm } from '@sage-bionetworks/synapse-client'
 import { AUTHENTICATION_RECEIPT_LOCALSTORAGE_KEY } from '../SynapseConstants'
+import { getLoginServiceSettingsForRealm } from '../identityBroker/LoginServiceSettings'
+import {
+  handOffLoginServiceTokens,
+  LoginServicePasswordSignIn,
+  signInToSynapseThroughLoginService,
+} from '../identityBroker/LoginServiceSignIn'
 import { useOneSageURL } from './useOneSageURL'
 import { ONE_TIME_PASSWORD_STEP } from '@/components/Authentication/OneTimePasswordForm'
 import { TOTP_CLOCK_SKEW_ERROR_APPENDAGE } from '@/components/Authentication/Constants'
@@ -27,6 +34,12 @@ export type UseLoginOptions = {
   onTwoFactorAuthRequired?: (
     twoFaToken: Pick<TwoFactorAuthErrorResponse, 'twoFaToken' | 'userId'>,
   ) => void
+  /**
+   * The realm being signed in to. When its sign-in goes through the login service the identity broker trusts
+   * (login-service mode, see getLoginServiceSettingsForRealm), the password goes to that login service, never to
+   * Synapse, and Synapse gets the login service's ID token instead.
+   */
+  realm?: Realm
 }
 
 export type UseLoginReturn = {
@@ -67,7 +80,13 @@ export default function useLogin(opts: UseLoginOptions): UseLoginReturn {
     sessionCallback = noop,
     twoFaErrorResponse: twoFaErrorResponseFromProps,
     onTwoFactorAuthRequired = noop,
+    realm,
   } = opts
+  const loginService = getLoginServiceSettingsForRealm(realm)
+  // A login-service sign-in waiting for its Synapse session (after a 2FA code, perhaps) to hand its tokens over.
+  const loginServiceSignIn = useRef<LoginServicePasswordSignIn | undefined>(
+    undefined,
+  )
   const [step, setStep] = useState<UseLoginReturn['step']>('CHOOSE_AUTH_METHOD')
   const [errorMessage, setErrorMessage] = useState<string | undefined>()
   const [twoFaErrorResponse, setTwoFaErrorResponse] = useState<
@@ -149,6 +168,13 @@ export default function useLogin(opts: UseLoginOptions): UseLoginReturn {
 
   async function finishLogin(loginResponse: LoginResponse) {
     await SynapseClient.setAccessTokenCookie(loginResponse.accessToken)
+    if (loginServiceSignIn.current) {
+      await handOffLoginServiceTokens(
+        loginServiceSignIn.current,
+        loginResponse.accessToken,
+      )
+      loginServiceSignIn.current = undefined
+    }
     localStorage.setItem(
       AUTHENTICATION_RECEIPT_LOCALSTORAGE_KEY,
       loginResponse.authenticationReceipt ?? '',
@@ -182,17 +208,44 @@ export default function useLogin(opts: UseLoginOptions): UseLoginReturn {
         window.location.assign(changePasswordUrl.toString())
       }
     },
-    onSuccess: async loginResponse => {
-      if (loginResponse) {
-        if (instanceOfTwoFactorAuthErrorResponse(loginResponse)) {
-          setStep('VERIFICATION_CODE')
-          setTwoFaErrorResponse(loginResponse)
-        } else {
-          await finishLogin(loginResponse)
-        }
-      }
-    },
+    onSuccess: onFirstFactorSuccess,
   })
+
+  const {
+    mutate: mutateLoginThroughLoginService,
+    isPending: loginThroughLoginServiceIsPending,
+  } = useMutation<
+    LoginResponse | TwoFactorAuthErrorResponse,
+    Error,
+    { username: string; password: string }
+  >({
+    mutationFn: async ({ username, password }) => {
+      const { response, signIn } = await signInToSynapseThroughLoginService(
+        loginService!,
+        username,
+        password,
+      )
+      loginServiceSignIn.current = signIn
+      return response
+    },
+    onError: error => {
+      setErrorMessage(error.message)
+    },
+    onSuccess: onFirstFactorSuccess,
+  })
+
+  async function onFirstFactorSuccess(
+    loginResponse: LoginResponse | TwoFactorAuthErrorResponse,
+  ) {
+    if (loginResponse) {
+      if (instanceOfTwoFactorAuthErrorResponse(loginResponse)) {
+        setStep('VERIFICATION_CODE')
+        setTwoFaErrorResponse(loginResponse)
+      } else {
+        await finishLogin(loginResponse)
+      }
+    }
+  }
 
   const {
     mutate: mutateLoginWith2FACode,
@@ -247,6 +300,11 @@ export default function useLogin(opts: UseLoginOptions): UseLoginReturn {
   const submitUsernameAndPassword: UseLoginReturn['submitUsernameAndPassword'] =
     (username, password) => {
       setErrorMessage(undefined)
+      loginServiceSignIn.current = undefined
+      if (loginService) {
+        mutateLoginThroughLoginService({ username, password })
+        return
+      }
       const authenticationReceipt = localStorage.getItem(
         AUTHENTICATION_RECEIPT_LOCALSTORAGE_KEY,
       )
@@ -307,7 +365,9 @@ export default function useLogin(opts: UseLoginOptions): UseLoginReturn {
     submitOneTimePassword: submitOneTimePassword,
     errorMessage,
     loginIsPending:
-      loginWithUsernameAndPasswordIsPending || loginWith2FACodeIsPending,
+      loginWithUsernameAndPasswordIsPending ||
+      loginThroughLoginServiceIsPending ||
+      loginWith2FACodeIsPending,
     beginTwoFactorAuthReset,
     twoFactorAuthResetIsPending,
     twoFactorAuthResetIsSuccess,

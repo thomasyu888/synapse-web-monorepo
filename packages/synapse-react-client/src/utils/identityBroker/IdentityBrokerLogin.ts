@@ -8,11 +8,27 @@
  * already has a session there, and the broker's token comes without showing anything: a hidden frame asks with
  * `prompt=none`. Only when the login service answers that the user must interact (no session) does the sign-in show
  * it, in a popup or a redirect. Synapse's sign-out ends that session too ({@link signOutOfLoginServices}).
+ *
+ * When the user signed in to Synapse with their password on Synapse's sign-in site in login-service mode, there is no
+ * such session (the site sent the password to the login service's token endpoint), and the site hands its tokens over
+ * instead ({@link requestHandedOffLoginTokens}); a sign-in tries them after this tab's own.
  */
+import {
+  BackendDestinationEnum,
+  getEndpoint,
+} from '@/utils/functions/getEndpoint'
+import { getOneSageBaseUrl } from '@/utils/hooks/useOneSageURL'
 import {
   getIdentityBrokerConfig,
   IdentityBrokerConfig,
 } from './IdentityBrokerClient'
+import {
+  clearHandedOffLoginTokens,
+  LOGIN_TOKEN_HANDOFF_PATH,
+  LoginServiceClient,
+  requestHandedOffLoginTokens,
+  takeAllHandedOffLoginTokens,
+} from './LoginTokenHandoff'
 import {
   computeCodeChallenge,
   generateCodeVerifier,
@@ -23,6 +39,9 @@ export const IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX =
   'identityBroker.tokens:'
 export const IDENTITY_BROKER_PENDING_LOGIN_STORAGE_KEY_PREFIX =
   'identityBroker.pendingLogin:'
+/** The sign-in sites whose hub handed this tab tokens, whose copies Synapse's sign-out drops */
+export const IDENTITY_BROKER_HANDOFF_HUBS_STORAGE_KEY =
+  'identityBroker.handoffHubs'
 
 /*
  * The popup lands back on this same-origin path, where the opener reads the code from its URL. Any small static file
@@ -70,6 +89,11 @@ export type LoginTokens = {
   expiresAt: number
   /** epoch ms */
   refreshExpiresAt?: number
+  /**
+   * The client the login service issued the tokens to, when it is not the broker's web client: Synapse's sign-in
+   * site's direct-login client, for tokens it handed over. They are refreshed and ended as that client.
+   */
+  clientId?: string
 }
 
 type PendingLogin = {
@@ -122,6 +146,9 @@ function tokensStorageKey(issuer: string, clientId: string) {
  * Synapse web client clears sessionStorage before it calls the session manager's clearSession.
  */
 const knownTokens = new Map<string, LoginTokens>()
+
+// The hub pages that handed this tab tokens, kept in memory for the same reason.
+const knownHandoffHubs = new Set<string>()
 
 function pendingLoginStorageKey(state: string) {
   return `${IDENTITY_BROKER_PENDING_LOGIN_STORAGE_KEY_PREFIX}${state}`
@@ -182,18 +209,18 @@ export function rememberStoredLoginTokens() {
   } catch (err) {
     console.warn('Unable to read the login-service tokens', err)
   }
+  safeSessionStorageGet<string[]>(
+    IDENTITY_BROKER_HANDOFF_HUBS_STORAGE_KEY,
+  )?.forEach(hub => knownHandoffHubs.add(hub))
 }
 
-function storeTokens(
-  issuer: string,
-  clientId: string,
+function toLoginTokens(
   response: TokenEndpointResponse,
-) {
+  previous: LoginTokens | null,
+  clientId: string | undefined,
+): LoginTokens {
   const now = Date.now()
-  const previous = safeSessionStorageGet<LoginTokens>(
-    tokensStorageKey(issuer, clientId),
-  )
-  const tokens: LoginTokens = {
+  return {
     accessToken: response.access_token,
     // A refresh response may omit the refresh token, meaning the current one stays valid.
     refreshToken: response.refresh_token ?? previous?.refreshToken,
@@ -203,10 +230,29 @@ function storeTokens(
       response.refresh_expires_in != null && response.refresh_expires_in > 0
         ? now + response.refresh_expires_in * 1000
         : previous?.refreshExpiresAt,
+    clientId,
   }
-  safeSessionStorageSet(tokensStorageKey(issuer, clientId), tokens)
-  knownTokens.set(tokensStorageKey(issuer, clientId), tokens)
+}
+
+function saveTokens(issuer: string, webClientId: string, tokens: LoginTokens) {
+  safeSessionStorageSet(tokensStorageKey(issuer, webClientId), tokens)
+  knownTokens.set(tokensStorageKey(issuer, webClientId), tokens)
   return tokens
+}
+
+function storeTokens(
+  issuer: string,
+  webClientId: string,
+  response: TokenEndpointResponse,
+) {
+  const previous = safeSessionStorageGet<LoginTokens>(
+    tokensStorageKey(issuer, webClientId),
+  )
+  return saveTokens(
+    issuer,
+    webClientId,
+    toLoginTokens(response, previous, previous?.clientId),
+  )
 }
 
 export function clearLoginTokens(
@@ -235,11 +281,19 @@ async function postToTokenEndpoint(
   tokenEndpoint: string,
   params: Record<string, string>,
 ): Promise<TokenEndpointResponse> {
-  const response = await fetch(tokenEndpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(params).toString(),
-  })
+  let response: Response
+  try {
+    response = await fetch(tokenEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(params).toString(),
+    })
+  } catch (e) {
+    throw new LoginServiceError(
+      'NETWORK_ERROR',
+      `Could not reach the login service: ${(e as Error).message}`,
+    )
+  }
   if (!response.ok) {
     let code = `HTTP_${response.status}`
     let description = `The login service answered with HTTP status ${response.status}`
@@ -363,13 +417,81 @@ export async function refreshLoginTokens(
     const response = await postToTokenEndpoint(config.tokenEndpoint, {
       grant_type: 'refresh_token',
       refresh_token: tokens!.refreshToken!,
-      client_id: config.webClientId,
+      client_id: tokens!.clientId ?? config.webClientId,
     })
     return storeTokens(config.issuer, config.webClientId, response)
   } catch (e) {
     clearLoginTokens(config)
     throw e
   }
+}
+
+/**
+ * Signs in to the login service with a user name (or email address) and password, as the broker's direct-login client
+ * (`directLoginClientId`, Synapse's sign-in site). The tokens are returned, not stored: the ID token is for Synapse,
+ * and the access and refresh tokens for the web client, which the sign-in site hands over (LoginTokenHandoff).
+ * @throws LoginServiceError with the login service's error, e.g. `invalid_grant` for a wrong password
+ */
+export async function signInWithPassword(
+  config: IdentityBrokerConfig,
+  username: string,
+  password: string,
+): Promise<LoginTokens> {
+  const clientId = config.directLoginClientId
+  if (!clientId) {
+    throw new LoginServiceError(
+      'NO_DIRECT_LOGIN_CLIENT',
+      'The login service does not take passwords from this page.',
+    )
+  }
+  const response = await postToTokenEndpoint(config.tokenEndpoint, {
+    grant_type: 'password',
+    client_id: clientId,
+    username,
+    password,
+    scope: OIDC_SCOPE,
+  })
+  return toLoginTokens(response, null, clientId)
+}
+
+/** The sign-in site's hub page, which hands over the tokens of a password sign-in there */
+export function getLoginTokenHandoffUrl(): string {
+  const signInSite = getOneSageBaseUrl(
+    window.location.hostname,
+    getEndpoint(BackendDestinationEnum.REPO_ENDPOINT),
+  )
+  return `${signInSite}${LOGIN_TOKEN_HANDOFF_PATH}`
+}
+
+/**
+ * Takes over the tokens that Synapse's sign-in site kept from a password sign-in to the Synapse session of
+ * `synapseAccessToken`, and stores them as this tab's. Nothing happens when the broker has no direct-login client.
+ * @returns the tokens, or null when the sign-in site has none for that session
+ */
+export async function pickUpHandedOffLoginTokens(
+  config: IdentityBrokerConfig,
+  synapseAccessToken: string,
+): Promise<LoginTokens | null> {
+  if (!config.directLoginClientId || typeof document === 'undefined') {
+    return null
+  }
+  const hubUrl = getLoginTokenHandoffUrl()
+  const tokens = await requestHandedOffLoginTokens(
+    hubUrl,
+    { issuer: config.issuer, clientId: config.directLoginClientId },
+    synapseAccessToken,
+  )
+  if (!tokens) {
+    return null
+  }
+  knownHandoffHubs.add(hubUrl)
+  safeSessionStorageSet(IDENTITY_BROKER_HANDOFF_HUBS_STORAGE_KEY, [
+    ...knownHandoffHubs,
+  ])
+  return saveTokens(config.issuer, config.webClientId, {
+    ...tokens,
+    clientId: config.directLoginClientId,
+  })
 }
 
 function defaultPopupRedirectUri() {
@@ -611,6 +733,11 @@ export type GetLoginAccessTokenOptions = {
    * right after the user's click.
    */
   silent?: boolean
+  /**
+   * The user's Synapse access token. With it, a silent sign-in first takes over the tokens of a password sign-in on
+   * Synapse's sign-in site, if that sign-in was to this Synapse session ({@link pickUpHandedOffLoginTokens}).
+   */
+  synapseAccessToken?: string
 }
 
 /**
@@ -656,6 +783,22 @@ async function resolveLoginAccessToken(
       // The login service ended the session; sign in again below.
     }
   }
+  if (silent && options.synapseAccessToken) {
+    const handedOff = await pickUpHandedOffLoginTokens(
+      config,
+      options.synapseAccessToken,
+    )
+    if (isAccessTokenFresh(handedOff)) {
+      return handedOff!.accessToken
+    }
+    if (canRefresh(handedOff)) {
+      try {
+        return (await refreshLoginTokens(config)).accessToken
+      } catch {
+        // The login service ended that session; sign in again below.
+      }
+    }
+  }
   if (silent && typeof document !== 'undefined') {
     try {
       return (await signInSilently(config)).accessToken
@@ -689,57 +832,96 @@ export async function signOutOfIdentityBroker(brokerUrl: string) {
   clearLoginTokens(await getIdentityBrokerConfig(brokerUrl))
 }
 
+/*
+ * Posts the refresh token and client id to the login service's `end_session_endpoint` (from its OpenID discovery
+ * document), which Keycloak accepts from a public client; it ends the whole session, Synapse's sign-in included.
+ */
+async function endLoginServiceSession({
+  issuer,
+  clientId,
+  tokens,
+}: HandedOffOrStoredTokens) {
+  if (!tokens.refreshToken) {
+    return
+  }
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), SIGN_OUT_TIMEOUT_MS)
+  try {
+    const discovery = (await (
+      await fetch(`${issuer}/.well-known/openid-configuration`, {
+        signal: abort.signal,
+      })
+    ).json()) as { end_session_endpoint?: string }
+    if (!discovery.end_session_endpoint) {
+      return
+    }
+    await fetch(discovery.end_session_endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: tokens.clientId ?? clientId,
+        refresh_token: tokens.refreshToken,
+      }).toString(),
+      signal: abort.signal,
+    })
+  } catch (err) {
+    console.warn(`Could not sign out of the login service ${issuer}`, err)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+type HandedOffOrStoredTokens = LoginServiceClient & { tokens: LoginTokens }
+
+function takeKnownTokens(): HandedOffOrStoredTokens[] {
+  rememberStoredLoginTokens()
+  const taken: HandedOffOrStoredTokens[] = []
+  for (const [key, tokens] of knownTokens) {
+    safeSessionStorageRemove(key)
+    const separator = key.lastIndexOf('|')
+    if (separator >= 0) {
+      taken.push({
+        issuer: key.slice(
+          IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX.length,
+          separator,
+        ),
+        clientId: key.slice(separator + 1),
+        tokens,
+      })
+    }
+  }
+  knownTokens.clear()
+  return taken
+}
+
+function takeKnownHandoffHubs(): string[] {
+  const hubs = [...knownHandoffHubs]
+  knownHandoffHubs.clear()
+  safeSessionStorageRemove(IDENTITY_BROKER_HANDOFF_HUBS_STORAGE_KEY)
+  return hubs
+}
+
 /**
- * Ends the user's session at each login service this tab holds tokens of, and forgets the tokens. Synapse's sign-out
+ * Ends the user's session at each login service this page holds tokens of, and forgets the tokens. Synapse's sign-out
  * calls it, so that the next Synapse sign-in through that login service asks who the user is (and a tester can switch
- * users). It posts the refresh token and client id to the login service's `end_session_endpoint` (from its OpenID
- * discovery document), which Keycloak accepts from a public client; it ends the whole session, Synapse's sign-in
- * included. Does nothing when the tab holds no login-service tokens, so a Synapse without the identity broker signs
- * out as before. Never throws, and gives up on a login service that has not answered in a few seconds.
+ * users). The tokens are this tab's own, those Synapse's sign-in site kept for the web client (on the sign-in site),
+ * and, in the web client, the sign-in site's copies of those it handed over, which its hub drops. Does nothing when
+ * there are none, so a Synapse without the identity broker signs out as before. Never throws, and gives up on a login
+ * service or hub that has not answered in a few seconds.
  */
 export async function signOutOfLoginServices(): Promise<void> {
-  rememberStoredLoginTokens()
-  const sessions = [...knownTokens.entries()]
-  for (const [key] of sessions) {
-    safeSessionStorageRemove(key)
-    knownTokens.delete(key)
-  }
-  await Promise.all(
-    sessions.map(async ([key, tokens]) => {
-      const separator = key.lastIndexOf('|')
-      const issuer = key.slice(
-        IDENTITY_BROKER_TOKENS_STORAGE_KEY_PREFIX.length,
-        separator,
-      )
-      const clientId = key.slice(separator + 1)
-      if (!tokens.refreshToken || separator < 0) {
-        return
-      }
-      const abort = new AbortController()
-      const timer = setTimeout(() => abort.abort(), SIGN_OUT_TIMEOUT_MS)
-      try {
-        const discovery = (await (
-          await fetch(`${issuer}/.well-known/openid-configuration`, {
-            signal: abort.signal,
-          })
-        ).json()) as { end_session_endpoint?: string }
-        if (!discovery.end_session_endpoint) {
-          return
-        }
-        await fetch(discovery.end_session_endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            client_id: clientId,
-            refresh_token: tokens.refreshToken,
-          }).toString(),
-          signal: abort.signal,
-        })
-      } catch (err) {
-        console.warn(`Could not sign out of the login service ${issuer}`, err)
-      } finally {
-        clearTimeout(timer)
-      }
-    }),
+  const sessions = [...takeKnownTokens(), ...takeAllHandedOffLoginTokens()]
+  const hubs = takeKnownHandoffHubs()
+  // A handed-over refresh token is both this tab's and the sign-in site's; its session ends once.
+  const byRefreshToken = new Map(
+    sessions.map(session => [session.tokens.refreshToken, session]),
   )
+  await Promise.all([
+    ...[...byRefreshToken.values()].map(endLoginServiceSession),
+    ...hubs.map(hub =>
+      clearHandedOffLoginTokens(hub, SIGN_OUT_TIMEOUT_MS).catch(err =>
+        console.warn(`Could not clear the tokens kept by ${hub}`, err),
+      ),
+    ),
+  ])
 }

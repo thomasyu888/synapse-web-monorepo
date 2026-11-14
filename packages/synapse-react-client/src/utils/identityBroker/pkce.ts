@@ -9,9 +9,18 @@ const STATE_BYTES = 16
 export function base64UrlEncode(bytes: Uint8Array): string {
   let binary = ''
   bytes.forEach(byte => {
-    binary += String.fromCharCode(byte)
+    binary += String.fromCodePoint(byte)
   })
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return btoa(binary)
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '')
+}
+
+/** The bytes of BASE64URL text, with or without padding */
+export function base64UrlDecode(text: string): Uint8Array {
+  const binary = atob(text.replaceAll('-', '+').replaceAll('_', '/'))
+  return Uint8Array.from(binary, char => char.codePointAt(0) ?? 0)
 }
 
 function randomBase64Url(byteLength: number): string {
@@ -28,15 +37,18 @@ export function generateState(): string {
   return randomBase64Url(STATE_BYTES)
 }
 
+/** BASE64URL(SHA-256(UTF-8(text))) */
+export async function sha256Base64Url(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(text),
+  )
+  return base64UrlEncode(new Uint8Array(digest))
+}
+
 /**
  * The S256 code challenge: BASE64URL(SHA-256(ASCII(code_verifier))).
  */
-export async function computeCodeChallenge(
-  codeVerifier: string,
-): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(codeVerifier),
-  )
-  return base64UrlEncode(new Uint8Array(digest))
+export function computeCodeChallenge(codeVerifier: string): Promise<string> {
+  return sha256Base64Url(codeVerifier)
 }

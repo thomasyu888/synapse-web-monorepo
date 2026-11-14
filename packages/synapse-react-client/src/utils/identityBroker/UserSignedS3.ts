@@ -108,7 +108,8 @@ export async function getUserSignedS3Credentials(
   if (!synapseAccessToken) {
     throw new Error('Sign in to Synapse to use this storage location.')
   }
-  const loginToken = await getLoginAccessToken(brokerUrl, loginOptions)
+  const options = { synapseAccessToken, ...loginOptions }
+  const loginToken = await getLoginAccessToken(brokerUrl, options)
   try {
     return await requestBrokerCredentials(
       brokerUrl,
@@ -127,7 +128,7 @@ export async function getUserSignedS3Credentials(
       throw e
     }
     clearLoginTokens(await getIdentityBrokerConfig(brokerUrl))
-    const newLoginToken = await getLoginAccessToken(brokerUrl, loginOptions)
+    const newLoginToken = await getLoginAccessToken(brokerUrl, options)
     return requestBrokerCredentials(
       brokerUrl,
       newLoginToken,

@@ -13,6 +13,12 @@ export type IdentityBrokerConfig = {
   sdkClientId: string
   authorizationEndpoint: string
   tokenEndpoint: string
+  /**
+   * The login service's client for Synapse's own sign-in page, which sends the user's password to the token endpoint
+   * itself (direct grant). Its access token is for the broker and its ID token for Synapse. Absent where Synapse's sign-in
+   * does not go through the login service.
+   */
+  directLoginClientId?: string
 }
 
 /** `POST {brokerUrl}/credentials` */

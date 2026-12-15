@@ -35,6 +35,12 @@ export function createPortalsSsgViteConfig(
   options: PortalsSsgViteConfigOptions = {},
 ): UserConfig {
   const { port = 3001 } = options
+  // React Router's Vite plugin is built only for the dev server and builds, and React Router
+  // recommends leaving it out of Vitest. Tests get the default React plugin instead.
+  const routerAndReactPlugins = process.env.VITEST
+    ? reactPlugins()
+    : // reactRouter() includes its own React plugin, so skip the default one
+      [reactRouter(), ...reactPlugins({ skipReactPlugin: true })]
 
   return defineConfig(
     mergeConfig(
@@ -44,9 +50,7 @@ export function createPortalsSsgViteConfig(
         plugins: [
           // Apply nodePolyfills only to the client environment, not SSR/prerender
           clientOnly(nodePolyfillsPlugin() as Plugin),
-          reactRouter(),
-          // reactRouter() includes its own React plugin, so skip the default one
-          ...reactPlugins({ skipReactPlugin: true }),
+          ...routerAndReactPlugins,
         ],
         ssr: {
           noExternal: [/^@mui\//, /^@emotion\//, 'use-deep-compare-effect'],

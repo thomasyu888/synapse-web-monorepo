@@ -1,0 +1,101 @@
+import { delay } from 'synapse-react-client/synapse-client/HttpClient'
+
+export const SAGE_BRAIN_TEAM_URL = 'https://www.synapse.org/Team:3605470'
+export const POLL_INTERVAL_MS = 2500
+export const JOB_TIMEOUT_MS = 5 * 60 * 1000
+
+/** `/query` runs read-only SPARQL; `/ask` runs the natural-language agent. */
+export type SageBrainJobPath = '/query' | '/ask'
+
+export type SageBrainJob = {
+  job_id: string
+  status: 'pending' | 'running' | 'complete' | 'error'
+  error?: string
+}
+
+export class SageBrainApiError extends Error {
+  status?: number
+
+  constructor(message: string, status?: number) {
+    super(message)
+    this.name = 'SageBrainApiError'
+    this.status = status
+  }
+}
+
+export function getErrorMessage(status: number, detail?: string): string {
+  if (status === 401 || status === 403) {
+    return `Sage Brain is open to members of the Sage Brain team (${SAGE_BRAIN_TEAM_URL}). If you are a member, your session may have expired: sign out and sign in again.`
+  }
+  if (status === 429) {
+    return 'Sage Brain is busy. Try again in a moment.'
+  }
+  if (status >= 500) {
+    return 'Sage Brain is unavailable right now. Try again in a moment.'
+  }
+  return (
+    detail ?? `Sage Brain returned an unexpected response (HTTP ${status}).`
+  )
+}
+
+async function request<T>(url: string, init: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(url, init)
+  } catch {
+    throw new SageBrainApiError(
+      'Could not reach Sage Brain. Check your connection and try again.',
+    )
+  }
+  if (!response.ok) {
+    const detail = await response
+      .json()
+      .then((body: { error?: string }) => body.error)
+      .catch(() => undefined)
+    throw new SageBrainApiError(
+      getErrorMessage(response.status, detail),
+      response.status,
+    )
+  }
+  return (await response.json()) as T
+}
+
+/**
+ * Submits a Sage Brain job and polls it until it completes.
+ *
+ * @param onPoll called with the job after every poll, so callers can show progress
+ * @returns the completed job
+ * @throws SageBrainApiError when a request fails, the job ends in error, or it runs past {@link JOB_TIMEOUT_MS}
+ */
+export async function runSageBrainJob<T extends SageBrainJob>(
+  path: SageBrainJobPath,
+  body: object,
+  accessToken: string,
+  onPoll?: (job: T) => void,
+): Promise<T> {
+  const url = `${import.meta.env.VITE_SAGEBRAIN_API_URL}${path}`
+  const headers = { Authorization: `Bearer ${accessToken}` }
+  const { job_id } = await request<SageBrainJob>(url, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+  const deadline = Date.now() + JOB_TIMEOUT_MS
+  while (Date.now() < deadline) {
+    await delay(POLL_INTERVAL_MS)
+    const job = await request<T>(`${url}/${job_id}`, { headers })
+    onPoll?.(job)
+    if (job.status === 'complete') {
+      return job
+    }
+    if (job.status === 'error') {
+      throw new SageBrainApiError(
+        job.error ?? 'Sage Brain could not complete this request.',
+      )
+    }
+  }
+  throw new SageBrainApiError(
+    `Sage Brain did not finish within ${JOB_TIMEOUT_MS / 60000} minutes. Try again later.`,
+  )
+}

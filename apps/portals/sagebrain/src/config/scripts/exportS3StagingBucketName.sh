@@ -1,0 +1,2 @@
+export S3_STAGING_BUCKET_LOCATION=s3://staging.sagebrain.synapse.org
+export CF_STAGING_DIST_ID=REPLACE_WITH_CLOUDFRONT_DIST_ID

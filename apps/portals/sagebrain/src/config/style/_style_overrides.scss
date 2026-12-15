@@ -1,0 +1,4 @@
+// The framework header expects a background image; Sage Brain uses a solid primary background instead
+#header {
+  background-color: var(--synapse-primary-action-color);
+}

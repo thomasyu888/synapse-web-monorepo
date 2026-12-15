@@ -226,6 +226,16 @@ export const PORTAL_ALLOWED_SOURCES: Record<string, AllowedSource[]> = {
       owner: 'Formspark',
     },
   ],
+  sagebrain: [
+    // The portal's VITE_SAGEBRAIN_API_URL
+    {
+      source: 'https://ullgxpkr61.execute-api.us-east-1.amazonaws.com',
+      directives: ['connect-src'],
+      purpose:
+        'Sage Brain API: SPARQL queries and the natural-language agent (/query, /ask)',
+      owner: SAGE,
+    },
+  ],
 }
 
 /**

@@ -22,6 +22,9 @@
     "@types/node": "^22.19.20",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "@vitest/coverage-v8": "catalog:",
+    "@vitest/ui": "catalog:",
+    "msw": "^2.14.6",
     "sass": "^1.100.0",
     "tslib": "^2.8.1",
     "typescript": "6.0.3",
@@ -62,6 +65,7 @@
     "type-check": "tsc --build",
     "typegen": "react-router typegen",
     "lint": "oxlint src",
-    "save-build-date": "mkdir -p public && date > public/build-date.txt"
+    "save-build-date": "mkdir -p public && date > public/build-date.txt",
+    "test": "vitest"
   }
 }

@@ -1,7 +1,10 @@
 import { NavbarConfig } from '@sage-bionetworks/synapse-portal-framework/components/navbar/Navbar'
 
 export const navbarConfig: NavbarConfig = {
-  routes: [{ name: 'Home', path: '/' }],
+  routes: [
+    { name: 'Home', path: '/' },
+    { name: 'Ask', path: '/Ask' },
+  ],
   isPortalsDropdownEnabled: false,
   hideSearchBox: true,
 }

@@ -1,0 +1,5 @@
+// Synapse's primary and secondary colors, matching the default MUI palette in paletteConfig
+@use '@sage-bionetworks/synapse-portal-framework/style/variables' with (
+  $primary-action-color: #395979,
+  $secondary-action-color: #469285
+);

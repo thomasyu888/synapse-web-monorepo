@@ -19,6 +19,7 @@
     { "path": "./apps/portals/eliteportal" },
     { "path": "./apps/portals/genie" },
     { "path": "./apps/portals/nf" },
+    { "path": "./apps/portals/sagebrain" },
     { "path": "./apps/portals/stopadportal" },
     { "path": "./apps/portals/twintecc" },
     { "path": "./apps/portals-e2e" },

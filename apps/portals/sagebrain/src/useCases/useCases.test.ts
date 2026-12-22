@@ -39,5 +39,10 @@ describe('USE_CASES', () => {
     it('uses no SERVICE clause, which the API rejects', () => {
       expect(query).not.toMatch(/\bSERVICE\b/i)
     })
+
+    // A text filter on IRIs makes Neptune read every IRI before it can keep the one it needs
+    it('names the patient instead of matching IRIs by their text', () => {
+      expect(query).not.toMatch(/STRENDS\(STR\(/)
+    })
   })
 })

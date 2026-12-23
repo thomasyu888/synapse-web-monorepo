@@ -50,7 +50,7 @@ describe('UseCasePage', () => {
     ({ slug, neighbours }) => {
       renderUseCasePage(getUseCasePath(slug))
 
-      const tour = screen.getByRole('navigation', { name: 'Use cases' })
+      const tour = screen.getByRole('navigation', { name: 'Query examples' })
       const links = within(tour).queryAllByRole('link')
       expect(
         links.map(link => [link.textContent, link.getAttribute('href')]),

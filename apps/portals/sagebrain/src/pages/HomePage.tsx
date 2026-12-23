@@ -1,17 +1,27 @@
-import {
-  Button,
-  Card,
-  CardActions,
-  CardContent,
-  Grid,
-  Typography,
-} from '@mui/material'
+import { Link as MuiLink, Stack, Typography } from '@mui/material'
 import Header from '@sage-bionetworks/synapse-portal-framework/components/Header'
 import { SectionLayout } from '@sage-bionetworks/synapse-portal-framework/components/SectionLayout'
 import { mergeMeta } from '@sage-bionetworks/synapse-portal-framework/utils/mergeMeta'
 import { Link, type MetaArgs, type MetaDescriptor } from 'react-router'
+import { BarChart } from '@/components/BarChart'
+import { LiveQuery } from '@/components/LiveQuery'
+import { SignedIn } from '@/components/SignedIn'
+import { SourceTiles } from '@/components/SourceTiles'
 import { getUseCasePath } from '@/config/routeConstants'
+import {
+  toCohortCounts,
+  toEntityCounts,
+  toSourceSummaries,
+} from '@/home/homeData'
+import {
+  DATA_SOURCES_QUERY,
+  PORTAL_INVENTORY_QUERY,
+  SHARED_ASSAYS_QUERY,
+} from '@/useCases/queries'
 import { USE_CASES } from '@/useCases/useCases'
+
+const TILES_LOADING_HEIGHT_PX = 120
+const CHART_LOADING_HEIGHT_PX = 400
 
 export function meta(args: MetaArgs): MetaDescriptor[] {
   return mergeMeta(args, [
@@ -20,44 +30,91 @@ export function meta(args: MetaArgs): MetaDescriptor[] {
   ])
 }
 
+function GraphOverview({ accessToken }: { accessToken: string }) {
+  return (
+    <Stack spacing={4}>
+      <LiveQuery
+        query={DATA_SOURCES_QUERY}
+        accessToken={accessToken}
+        select={toSourceSummaries}
+        loadingHeight={TILES_LOADING_HEIGHT_PX}
+      >
+        {sources => <SourceTiles sources={sources} />}
+      </LiveQuery>
+      <Stack component="section" aria-labelledby="entity-kinds" spacing={1}>
+        <Typography variant="headline3" component="h3" id="entity-kinds">
+          What each portal contributes
+        </Typography>
+        <Typography variant="body1">
+          The portals describe their data with the same Biolink vocabulary, so
+          the same kinds of entities can be counted across portals.
+        </Typography>
+        <LiveQuery
+          query={PORTAL_INVENTORY_QUERY}
+          accessToken={accessToken}
+          select={toEntityCounts}
+          loadingHeight={CHART_LOADING_HEIGHT_PX}
+        >
+          {counts => (
+            <BarChart
+              counts={counts}
+              stacked
+              categoryLabel="Kind"
+              unit="entities"
+            />
+          )}
+        </LiveQuery>
+      </Stack>
+      <Stack component="section" aria-labelledby="cohort-sizes" spacing={1}>
+        <Typography variant="headline3" component="h3" id="cohort-sizes">
+          Cohort sizes across the ALS and NF portals
+        </Typography>
+        <Typography variant="body1">
+          People with data for each assay that both portals record. Counts
+          include human files only, and a count of zero can mean that the files
+          lack a person identifier.
+        </Typography>
+        <LiveQuery
+          query={SHARED_ASSAYS_QUERY}
+          accessToken={accessToken}
+          select={toCohortCounts}
+          loadingHeight={CHART_LOADING_HEIGHT_PX}
+        >
+          {counts => (
+            <BarChart counts={counts} categoryLabel="Assay" unit="people" />
+          )}
+        </LiveQuery>
+      </Stack>
+    </Stack>
+  )
+}
+
 export default function HomePage() {
   return (
     <>
       <Header />
       <SectionLayout
-        title="How you can use Sage Brain"
-        subtitle="Each use case runs live queries against the knowledge graph. In order, they make a guided tour that narrows from every source down to one patient."
+        title="What's in the graph"
+        subtitle="Live counts from the latest snapshot of each source."
       >
-        <Grid container spacing={3}>
+        <SignedIn>
+          {accessToken => <GraphOverview accessToken={accessToken} />}
+        </SignedIn>
+      </SectionLayout>
+      <SectionLayout
+        title="Query examples"
+        subtitle="Each example shows a question, the SPARQL query that answers it, and its live result. In order, they narrow from every source down to one patient."
+      >
+        <Stack component="ul" spacing={2}>
           {USE_CASES.map(useCase => (
-            <Grid key={useCase.slug} size={{ xs: 12, sm: 6, md: 4 }}>
-              <Card
-                variant="outlined"
-                sx={{
-                  height: '100%',
-                  display: 'flex',
-                  flexDirection: 'column',
-                }}
-              >
-                <CardContent sx={{ flexGrow: 1 }}>
-                  <Typography variant="headline3" component="h3" gutterBottom>
-                    {useCase.title}
-                  </Typography>
-                  <Typography variant="body1">{useCase.summary}</Typography>
-                </CardContent>
-                <CardActions>
-                  <Button
-                    component={Link}
-                    to={getUseCasePath(useCase.slug)}
-                    aria-label={`See examples: ${useCase.title}`}
-                  >
-                    See examples
-                  </Button>
-                </CardActions>
-              </Card>
-            </Grid>
+            <Typography key={useCase.slug} component="li" variant="body1">
+              <MuiLink component={Link} to={getUseCasePath(useCase.slug)}>
+                {useCase.title}
+              </MuiLink>
+              {` — ${useCase.summary}`}
+            </Typography>
           ))}
-        </Grid>
+        </Stack>
       </SectionLayout>
     </>
   )

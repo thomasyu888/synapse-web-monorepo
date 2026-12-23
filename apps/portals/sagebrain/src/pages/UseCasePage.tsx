@@ -44,7 +44,7 @@ export default function UseCasePage() {
         >
           Ask your own question
         </Button>
-        <Stack component="nav" aria-label="Use cases" direction="row">
+        <Stack component="nav" aria-label="Query examples" direction="row">
           {previousUseCase && (
             <Button
               component={Link}

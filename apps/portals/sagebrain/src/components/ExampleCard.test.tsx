@@ -74,7 +74,7 @@ describe('ExampleCard', () => {
     await user.click(screen.getByRole('button', { name: 'Run query' }))
 
     expect(
-      await screen.findByText(new RegExp(SAGE_BRAIN_TEAM_URL)),
+      await screen.findByText(SAGE_BRAIN_TEAM_URL, { exact: false }),
     ).toBeVisible()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })

@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { POLL_INTERVAL_MS, type SparqlTable } from '@/api/sageBrainApi'
 import { getQueryJobHandlers, QUERY_URL } from '@/mocks/sageBrainHandlers'
 import { server } from '@/mocks/server'
-import { TYPE_COUNTS_QUERY } from './graphMap'
+import { PROPERTY_LIMIT } from './exploreQueries'
+import { PARALLEL_QUERIES, TYPE_COUNTS_QUERY } from './graphMap'
 import { SageBrainDataProvider } from './SageBrainDataProvider'
 
 const NF = 'http://nf-osi.github.com/terms#'
@@ -129,17 +130,74 @@ describe('SageBrainDataProvider', () => {
   it('looks up the entities at the other end of any relationship', async () => {
     const { provider } = setUp({
       columns: ['n', 'p', 'dir'],
-      rows: [
-        { n: SPECIMEN, p: FROM_INDIVIDUAL, dir: 'in' },
-        // A blank node has no IRI to open
-        { n: 'b0', p: FROM_INDIVIDUAL, dir: 'in' },
-      ],
+      rows: [{ n: SPECIMEN, p: FROM_INDIVIDUAL, dir: 'in' }],
     })
 
     const items = await settle(provider.lookup({ refElementId: PATIENT }))
 
     expect(items.map(({ element }) => element.id)).toEqual([SPECIMEN])
     expect([...items[0].inLinks]).toEqual([FROM_INDIVIDUAL])
+  })
+
+  it("searches a relationship's entities past the first page", async () => {
+    const { provider, queries } = setUp({
+      columns: ['n', 'label'],
+      rows: [
+        { n: SPECIMEN, label: 'Tumor 1' },
+        { n: PATIENT, label: 'Blood' },
+      ],
+    })
+
+    const items = await settle(
+      provider.lookup({
+        refElementId: PATIENT,
+        refElementLinkId: FROM_INDIVIDUAL,
+        linkDirection: 'in',
+        text: ' TUMOR ',
+        limit: 25,
+      }),
+    )
+
+    expect(items.map(({ element }) => element.id)).toEqual([SPECIMEN])
+    expect(queries[0]).toContain('LIMIT 1000')
+  })
+
+  it('asks again in halves when one entity uses up the row limit', async () => {
+    const { provider, queries } = setUp(query => ({
+      columns: ['n', 'p', 'o'],
+      // The patient has more values than two entities' share, which crowds out the specimen
+      rows: query.includes(PATIENT)
+        ? Array.from({ length: 2 * PROPERTY_LIMIT }, (_, index) => ({
+            n: PATIENT,
+            p: SEX,
+            o: String(index),
+          }))
+        : [{ n: SPECIMEN, p: RDFS_LABEL, o: 'Tumor 1' }],
+    }))
+
+    const elements = await settle(
+      provider.elements({ elementIds: [PATIENT, SPECIMEN] }),
+    )
+
+    expect([...elements.keys()]).toEqual([PATIENT, SPECIMEN])
+    expect(queries).toHaveLength(3)
+  })
+
+  it('runs only a few queries at a time', async () => {
+    const { provider } = setUp(NO_ROWS)
+    let submitted = 0
+    // Returns nothing, so the request goes on to the usual handler
+    server.use(http.post(QUERY_URL, () => void submitted++))
+    const elementIds = Array.from({ length: 300 }, (_, i) => `urn:entity:${i}`)
+
+    const elements = provider.elements({ elementIds })
+    await vi.waitFor(() => expect(submitted).toBe(PARALLEL_QUERIES))
+    // Too soon for a poll, so none has finished
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS / 5)
+    expect(submitted).toBe(PARALLEL_QUERIES)
+
+    await settle(elements)
+    expect(submitted).toBe(6)
   })
 
   it('searches by IRI only, so no search scans the graph', async () => {
@@ -266,7 +324,9 @@ function answerMapQuery(query: string): SparqlTable {
 describe('SageBrainDataProvider with the map of the whole graph', () => {
   async function setUpMap() {
     const { provider, queries } = setUp(answerMapQuery)
-    const types = await settle(provider.loadMap(() => {}))
+    const types = await settle(
+      provider.loadMap(() => {}, new AbortController().signal),
+    )
     queries.length = 0
     return { provider, queries, types }
   }
@@ -311,6 +371,21 @@ describe('SageBrainDataProvider with the map of the whole graph', () => {
     expect(queries).toHaveLength(0)
 
     await settle(provider.lookup({ elementTypeId: TOOL, limit: 50 }))
+    expect(queries).toHaveLength(1)
+    expect(queries[0]).toContain(`?n <${RDF_TYPE}> <${TOOL}>`)
+  })
+
+  it("lists a type's subtypes and entities together, without reading every entity's links", async () => {
+    const { provider, queries } = await setUpMap()
+
+    const items = await settle(provider.lookup({ refElementId: TOOL }))
+
+    expect(
+      items.map(({ element, inLinks }) => [element.id, ...inLinks]),
+    ).toEqual([
+      [CELL_LINE, RDFS_SUBCLASS_OF],
+      ['urn:line', RDF_TYPE],
+    ])
     expect(queries).toHaveLength(1)
     expect(queries[0]).toContain(`?n <${RDF_TYPE}> <${TOOL}>`)
   })

@@ -4,6 +4,8 @@ import {
   getParentQueries,
   loadGraphMap,
   type MapType,
+  PARALLEL_QUERIES,
+  type RunQuery,
   toMapTypes,
   TYPE_COUNTS_QUERY,
   withParents,
@@ -12,6 +14,7 @@ import {
 const toType = (iri: string, count: number): MapType => ({
   iri,
   count,
+  largestCount: count,
   sources: ['nf'],
   parents: [],
 })
@@ -43,7 +46,11 @@ describe('toMapTypes', () => {
       ]),
     ).toEqual([
       toType('urn:File', 500),
-      { ...toType(dataset, 214), sources: ['als', 'nf'] },
+      {
+        ...toType(dataset, 214),
+        largestCount: 189,
+        sources: ['als', 'nf'],
+      },
     ])
   })
 })
@@ -94,6 +101,16 @@ describe('withParents', () => {
       ),
     ).toEqual({ [TOOL.iri]: [], [twin.iri]: [TOOL.iri] })
   })
+
+  it('compares types by one source, because a shared entity is counted once for each', () => {
+    // 60 cell lines, each in both sources, are still fewer than 100 tools
+    const shared = { ...CELL_LINE, count: 120, largestCount: 60 }
+    const samples = toSample(shared.iri, { [shared.iri]: 30, [TOOL.iri]: 30 })
+    expect(parentsOf(withParents([shared, TOOL], samples))).toEqual({
+      [shared.iri]: [TOOL.iri],
+      [TOOL.iri]: [],
+    })
+  })
 })
 
 describe('sample queries', () => {
@@ -107,6 +124,33 @@ describe('sample queries', () => {
     expect(single.match(/OFFSET/g)).toHaveLength(1)
   })
 
+  it('never start deep inside a type, where Neptune would read all it skips', () => {
+    const types = [toType('urn:Gene', 5e6)]
+    const queries = [...getParentQueries(types), ...getLinkQueries(types)]
+    const offsets = queries
+      .flatMap(query => [...query.matchAll(/OFFSET (\d+)/g)])
+      .map(([, offset]) => Number(offset))
+    expect(offsets.length).toBeGreaterThan(2)
+    expect(Math.max(...offsets)).toBeLessThan(5000)
+  })
+
+  it('follow links both ways from each type, a limited number at a time', () => {
+    const [query, ...others] = getLinkQueries([toType('urn:File', 1)])
+    expect(others).toEqual([])
+    const [outgoing, incoming] = query.split('UNION')
+
+    expect(outgoing).toContain('?n ?p ?o')
+    expect(outgoing).toContain('?o a ?target BIND(<urn:File> AS ?source)')
+    expect(incoming).toContain('?s ?p ?n')
+    expect(incoming).toContain('?s a ?source BIND(<urn:File> AS ?target)')
+    for (const part of [outgoing, incoming]) {
+      expect(part).toContain('?p != rdf:type')
+      expect(part).toContain('LIMIT 300')
+    }
+    // Without the hint Neptune can join before it takes the sample
+    expect(query).toContain('joinOrder')
+  })
+
   it("stay under the API's 8,000 characters", () => {
     const types = Array.from({ length: 100 }, (_, index) =>
       toType(`http://nf-osi.github.com/terms#${'x'.repeat(60)}${index}`, 5e6),
@@ -117,20 +161,103 @@ describe('sample queries', () => {
 })
 
 describe('loadGraphMap', () => {
-  const COUNTS = [
-    { g: 'urn:sagebrain:nf:2026-09-28', type: 'urn:File', count: '9' },
-  ]
+  const G = 'urn:sagebrain:nf:2026-09-28'
+  const isParentQuery = (query: string) => query.includes('?other')
+  const isLinkQuery = (query: string) => query.includes('?target')
+  /** Enough types for several sample queries of each kind */
+  const MANY_TYPES = Array.from({ length: 100 }, (_, index) => ({
+    g: G,
+    type: `urn:Type${index}`,
+    count: '900',
+  }))
 
-  it('still draws the types when the samples fail', async () => {
-    const runQuery = (query: string) =>
-      query === TYPE_COUNTS_QUERY
-        ? Promise.resolve(COUNTS)
-        : Promise.reject(new Error('Time limit exceeded'))
+  /** Loads the map with `answer` for each sample query, and records the queries it runs */
+  function load(
+    counts: Record<string, string>[],
+    answer: RunQuery,
+    signal = new AbortController().signal,
+  ) {
+    const queries: string[] = []
+    const map = loadGraphMap(
+      query => {
+        queries.push(query)
+        return query === TYPE_COUNTS_QUERY
+          ? Promise.resolve(counts)
+          : answer(query)
+      },
+      () => {},
+      signal,
+    )
+    return { map, queries }
+  }
 
-    const map = await loadGraphMap(runQuery, () => {})
+  it('keeps the relationships between main types, once each', async () => {
+    const { map } = load(
+      [
+        { g: G, type: TOOL.iri, count: '100' },
+        { g: G, type: 'urn:Donor', count: '70' },
+        { g: G, type: CELL_LINE.iri, count: '60' },
+      ],
+      query =>
+        Promise.resolve(
+          isParentQuery(query)
+            ? toSample(CELL_LINE.iri, { [CELL_LINE.iri]: 9, [TOOL.iri]: 9 })
+            : [
+                { source: TOOL.iri, p: 'urn:donor', target: 'urn:Donor' },
+                { source: TOOL.iri, p: 'urn:donor', target: 'urn:Donor' },
+                // Its parent, Tool, already has this link
+                { source: CELL_LINE.iri, p: 'urn:donor', target: 'urn:Donor' },
+              ],
+        ),
+    )
 
-    expect([...map.types.keys()]).toEqual(['urn:File'])
-    expect(map.links).toEqual([])
+    expect((await map).links).toEqual([
+      { source: TOOL.iri, predicate: 'urn:donor', target: 'urn:Donor' },
+    ])
+  })
+
+  it('runs only a few samples at a time', async () => {
+    let running = 0
+    let mostRunning = 0
+    const { map, queries } = load(MANY_TYPES, async () => {
+      mostRunning = Math.max(mostRunning, ++running)
+      await new Promise(resolve => setTimeout(resolve, 1))
+      running--
+      return []
+    })
+    await map
+
+    expect(queries.length).toBeGreaterThan(2 * PARALLEL_QUERIES)
+    expect(mostRunning).toBe(PARALLEL_QUERIES)
+  })
+
+  it('still draws the types when a sample fails, and runs no more of them', async () => {
+    const { map, queries } = load(MANY_TYPES, () =>
+      Promise.reject(new Error('Time limit exceeded')),
+    )
+
+    const { types, links } = await map
+    expect(types.size).toBe(MANY_TYPES.length)
+    expect(links).toEqual([])
+    // The ones that were already running when the first failed
+    expect(queries.filter(isParentQuery)).toHaveLength(PARALLEL_QUERIES)
+    expect(queries.filter(isLinkQuery)).toHaveLength(0)
+  })
+
+  it('stops when the explorer closes', async () => {
+    const controller = new AbortController()
+    const { map, queries } = load(
+      MANY_TYPES,
+      () => {
+        controller.abort()
+        return Promise.resolve([])
+      },
+      controller.signal,
+    )
+
+    await expect(map).rejects.toThrow('aborted')
+    // The counts, then the sample that was running
+    expect(queries).toHaveLength(2)
   })
 
   it('fails when the types cannot be counted', async () => {
@@ -138,6 +265,7 @@ describe('loadGraphMap', () => {
       loadGraphMap(
         () => Promise.reject(new Error('Unavailable')),
         () => {},
+        new AbortController().signal,
       ),
     ).rejects.toThrow('Unavailable')
   })

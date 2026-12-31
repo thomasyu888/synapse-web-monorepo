@@ -58,7 +58,9 @@ export default function GraphExplorer({
   const queryClient = useQueryClient()
   const [stats, setStats] = useState<QueryStats>({ count: 0, lastMs: 0 })
   const [step, setStep] = useState('')
-  const [error, setError] = useState<Error | null>(null)
+  const [failure, setFailure] = useState<{ error: Error; at: number } | null>(
+    null,
+  )
   const workspace = useMemo(
     () =>
       createWorkspace({
@@ -74,9 +76,15 @@ export default function GraphExplorer({
       const dataProvider = new SageBrainDataProvider({
         queryClient,
         accessToken,
-        onQuery: lastMs =>
-          setStats(({ count }) => ({ count: count + 1, lastMs })),
-        onError: setError,
+        onQuery: lastMs => {
+          setStats(({ count }) => ({ count: count + 1, lastMs }))
+          // Queries run in parallel: one that started before the failure doesn't mean it's over
+          const startedAt = performance.now() - lastMs
+          setFailure(current =>
+            current && startedAt > current.at ? null : current,
+          )
+        },
+        onError: error => setFailure({ error, at: performance.now() }),
       })
       try {
         if (rootIri) {
@@ -84,20 +92,23 @@ export default function GraphExplorer({
           const root = model.createElement(rootIri)
           await model.requestData()
           await performLayout({ signal })
+          signal.throwIfAborted()
           getCommandBus(ConnectionsMenuTopic).trigger('show', {
             targets: [root],
           })
           return
         }
-        const types = await dataProvider.loadMap(setStep)
-        signal.throwIfAborted()
+        const types = await dataProvider.loadMap(setStep, signal)
         // The type panel reads its list when the diagram gets its provider, so the map comes first
         await model.createNewDiagram({ dataProvider, signal })
         types.forEach(type => model.createElement(type))
         await model.requestLinks()
         await performLayout({ signal })
       } finally {
-        setStep('')
+        // A load that replaced this one shows its own progress
+        if (!signal.aborted) {
+          setStep('')
+        }
       }
     },
     [queryClient, accessToken, rootIri],
@@ -105,7 +116,7 @@ export default function GraphExplorer({
 
   return (
     <Stack spacing={1}>
-      <ErrorBanner error={error} />
+      <ErrorBanner error={failure?.error} />
       <Paper variant="outlined">
         <Box sx={{ height: CANVAS_HEIGHT_PX }}>
           <WorkspaceProvider workspace={workspace} onMount={onMount}>

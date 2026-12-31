@@ -11,12 +11,15 @@ import {
  * A map of the whole graph: its entity types, and the relationships between them. The graph has
  * about 32M facts, too many to draw or to scan for each visitor, and a heavy query can exhaust
  * Neptune's memory for minutes. So only the counts read every entity's type. How the types relate
- * comes from small samples, which can miss a relationship that only a few entities have.
+ * comes from small samples near the start of each type, which can miss a rare relationship.
  */
 
 export type MapType = {
   iri: string
+  /** Added up over the sources, so an entity that two sources share counts twice */
   count: number
+  /** The most entities of this type in one source */
+  largestCount: number
   /** The sources with entities of this type, e.g. nf */
   sources: string[]
   /** The nearest types that every sampled entity of this type also has */
@@ -34,6 +37,8 @@ export type RunQuery = (query: string) => Promise<SparqlTable['rows']>
 
 // Each type is sampled at this many points, because entities stored together tend to be alike
 const SAMPLE_POINTS = 3
+// Neptune reads every entity that an OFFSET skips, so no sample starts deep inside a large type
+const SAMPLED_DEPTH = 5000
 const PARENT_SAMPLE_SIZE = 10
 const OUTGOING_SAMPLE_SIZE = 25
 const INCOMING_SAMPLE_SIZE = 10
@@ -43,8 +48,8 @@ const SAMPLED_LINK_LIMIT = 300
 const MAX_QUERY_PART_CHARS = 7000
 const PARENT_PARTS_PER_QUERY = 45
 const LINK_PARTS_PER_QUERY = 24
-// Fewer than the query worker's concurrency, so one visitor's map leaves room for other queries
-const PARALLEL_QUERIES = 3
+// Fewer than the query worker's concurrency, so one visitor leaves room for the others
+export const PARALLEL_QUERIES = 3
 
 /** How many entities of each type each source has */
 export const TYPE_COUNTS_QUERY = `${PREFIXES}SELECT ?g ?type (COUNT(?n) AS ?count) WHERE {
@@ -52,9 +57,10 @@ export const TYPE_COUNTS_QUERY = `${PREFIXES}SELECT ?g ?type (COUNT(?n) AS ?coun
   GRAPH ?g { ?n a ?type }
 } GROUP BY ?g ?type`
 
-function getSampleOffsets(count: number): number[] {
+function getSampleOffsets(largestCount: number): number[] {
+  const depth = Math.min(largestCount, SAMPLED_DEPTH)
   const offsets = Array.from({ length: SAMPLE_POINTS }, (_, index) =>
-    Math.floor((count * index) / SAMPLE_POINTS),
+    Math.floor((depth * index) / SAMPLE_POINTS),
   )
   return [...new Set(offsets)]
 }
@@ -75,8 +81,8 @@ function getUnionQueries(
 
 /** Queries for how many of each type's sampled entities have each other type; its own is the sample size */
 export function getParentQueries(types: MapType[]): string[] {
-  const parts = types.flatMap(({ iri, count }) =>
-    getSampleOffsets(count).map(
+  const parts = types.flatMap(({ iri, largestCount }) =>
+    getSampleOffsets(largestCount).map(
       offset =>
         `{ { SELECT ?n { ?n a ${toIriRef(iri)} } OFFSET ${offset} LIMIT ${PARENT_SAMPLE_SIZE} } ?n a ?other BIND(${toIriRef(iri)} AS ?type) }`,
     ),
@@ -95,9 +101,9 @@ export function getParentQueries(types: MapType[]): string[] {
  * sampled: few files may link to a study, but any study is likely to be linked from a file.
  */
 export function getLinkQueries(types: MapType[]): string[] {
-  const parts = types.flatMap(({ iri, count }) => {
+  const parts = types.flatMap(({ iri, largestCount }) => {
     const type = toIriRef(iri)
-    return getSampleOffsets(count).flatMap(offset => [
+    return getSampleOffsets(largestCount).flatMap(offset => [
       `{ { SELECT ?p ?o { { SELECT ?n { ?n a ${type} } OFFSET ${offset} LIMIT ${OUTGOING_SAMPLE_SIZE} } ?n ?p ?o FILTER(isIRI(?o) && ?p != rdf:type) } LIMIT ${SAMPLED_LINK_LIMIT} } ?o a ?target BIND(${type} AS ?source) }`,
       `{ { SELECT ?p ?s { { SELECT ?n { ?n a ${type} } OFFSET ${offset} LIMIT ${INCOMING_SAMPLE_SIZE} } ?s ?p ?n FILTER(?p != rdf:type) } LIMIT ${SAMPLED_LINK_LIMIT} } ?s a ?source BIND(${type} AS ?target) }`,
     ])
@@ -119,6 +125,7 @@ export function toMapTypes(rows: SparqlTable['rows']): MapType[] {
     .map(([iri, typeRows]) => ({
       iri,
       count: typeRows.reduce((total, { count }) => total + Number(count), 0),
+      largestCount: Math.max(...typeRows.map(({ count }) => Number(count))),
       // Graphs are named urn:sagebrain:{source}:{snapshot}
       sources: [
         ...new Set(typeRows.map(({ g }) => g.split(':')[2])),
@@ -130,13 +137,18 @@ export function toMapTypes(rows: SparqlTable['rows']): MapType[] {
 
 /**
  * Adds each type's parents: the types that every one of its sampled entities also has. A type can't
- * be under a smaller one, and of two types with the same entities the first in `types` is the parent.
+ * be under a smaller one, and of two types of the same size the first in `types` is the parent.
  */
 export function withParents(
   types: MapType[],
   sampleRows: SparqlTable['rows'],
 ): MapType[] {
-  const order = new Map(types.map(({ iri }, index) => [iri, index]))
+  // By the largest count: the total counts an entity once for each source it is in
+  const order = new Map(
+    types
+      .toSorted((a, b) => b.largestCount - a.largestCount)
+      .map(({ iri }, index) => [iri, index]),
+  )
   const rowsByType = Map.groupBy(sampleRows, row => row.type)
   const ancestors = new Map<string, string[]>()
   for (const { iri } of types) {
@@ -165,20 +177,33 @@ export function withParents(
   })
 }
 
-/** Runs `queries` a few at a time. A query that fails gives no rows, so the rest still draw a map. */
-async function runAll(
+/**
+ * Runs `queries` a few at a time. The first failure stops the rest: they would add load to a
+ * database that is already struggling, and the map can be drawn without them.
+ */
+async function runSamples(
   queries: string[],
   runQuery: RunQuery,
-): Promise<SparqlTable['rows']> {
+  signal: AbortSignal,
+): Promise<{ rows: SparqlTable['rows']; hasFailed: boolean }> {
   const results: SparqlTable['rows'][] = []
   const remaining = queries.entries()
+  let hasFailed = false
   async function work() {
     for (const [index, query] of remaining) {
-      results[index] = await runQuery(query).catch(() => [])
+      if (hasFailed || signal.aborted) {
+        return
+      }
+      try {
+        results[index] = await runQuery(query)
+      } catch {
+        hasFailed = true
+      }
     }
   }
   await Promise.all(Array.from({ length: PARALLEL_QUERIES }, work))
-  return results.flat()
+  signal.throwIfAborted()
+  return { rows: results.flat(), hasFailed }
 }
 
 /**
@@ -186,34 +211,45 @@ async function runAll(
  *
  * @param runQuery reports its own errors; only a failure to count the types stops the map
  * @param onStep called with what is loading, to show progress
+ * @param signal stops the queries that haven't started
  */
 export async function loadGraphMap(
   runQuery: RunQuery,
   onStep: (step: string) => void,
+  signal: AbortSignal,
 ): Promise<GraphMap> {
   onStep('Counting the entities of each type…')
   const countedTypes = toMapTypes(await runQuery(TYPE_COUNTS_QUERY))
+  signal.throwIfAborted()
 
   onStep(`Grouping ${countedTypes.length} types…`)
-  const types = withParents(
-    countedTypes,
-    await runAll(getParentQueries(countedTypes), runQuery),
+  const parentSamples = await runSamples(
+    getParentQueries(countedTypes),
+    runQuery,
+    signal,
   )
+  const types = withParents(countedTypes, parentSamples.rows)
+  const map: GraphMap = {
+    types: new Map(types.map(type => [type.iri, type])),
+    links: [],
+  }
+  if (parentSamples.hasFailed) {
+    return map
+  }
 
   const topTypes = types.filter(({ parents }) => parents.length === 0)
   onStep(`Finding how ${topTypes.length} main types relate…`)
   const topIris = new Set(topTypes.map(({ iri }) => iri))
-  const links = new Map<string, MapLink>()
-  for (const { source, p, target } of await runAll(
+  const linkSamples = await runSamples(
     getLinkQueries(topTypes),
     runQuery,
-  )) {
+    signal,
+  )
+  const links = new Map<string, MapLink>()
+  for (const { source, p, target } of linkSamples.rows) {
     if (topIris.has(source) && topIris.has(target)) {
       links.set(`${source} ${p} ${target}`, { source, predicate: p, target })
     }
   }
-  return {
-    types: new Map(types.map(type => [type.iri, type])),
-    links: [...links.values()],
-  }
+  return { ...map, links: [...links.values()] }
 }

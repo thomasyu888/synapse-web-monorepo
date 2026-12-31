@@ -37,7 +37,7 @@ export default function ExplorePage() {
       subtitle={
         rootIri
           ? 'Select an entity and open its connections to see what it links to, then add the ones you want to the canvas.'
-          : 'Each box is a type of entity, with how many the graph has. Select one and open its connections to see its subtypes or its entities. Relationships come from a sample, so a rare one may be missing.'
+          : 'Each box is a type of entity, with how many each source has, added up. Select one and open its connections to see its subtypes or its entities. Relationships come from a sample, so a rare one may be missing.'
       }
     >
       <Stack spacing={2} sx={{ width: '100%' }}>

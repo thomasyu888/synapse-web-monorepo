@@ -76,6 +76,19 @@ describe('explore queries', () => {
     expect(incoming).not.toContain(`<${PATIENT}> ?p ?n`)
   })
 
+  it('leave out blank nodes, which have no IRI to open', () => {
+    for (const query of [
+      getMembersQuery(PATIENT, FROM_INDIVIDUAL, 'in'),
+      getMembersQuery(PATIENT, FROM_INDIVIDUAL, 'out'),
+      getNeighborsQuery(PATIENT, 10, 'in'),
+      getNeighborsQuery(PATIENT, 10, 'out'),
+    ]) {
+      expect(query).toContain('isIRI(?n)')
+    }
+    // Once for each direction, so the counts match what opening a relationship lists
+    expect(getRelationsQuery(PATIENT).match(/isIRI\(\?n\)/g)).toHaveLength(2)
+  })
+
   it('refuse an entity that is not an IRI', () => {
     expect(() => getNeighborsQuery('JH-2-002', 10)).toThrow()
     expect(() => getEntitiesQuery([PATIENT, 'x> } ?s ?p ?o {'])).toThrow()

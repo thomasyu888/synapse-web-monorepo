@@ -26,8 +26,14 @@ import {
   getRelationsQuery,
   isIri,
   MEMBER_LIMIT,
+  PROPERTY_LIMIT,
 } from './exploreQueries'
-import { type GraphMap, loadGraphMap, type MapType } from './graphMap'
+import {
+  type GraphMap,
+  loadGraphMap,
+  type MapType,
+  PARALLEL_QUERIES,
+} from './graphMap'
 import { pickLabel, type Property, RDFS_LABEL } from './pickLabel'
 
 const RDFS_SUBCLASS_OF = 'http://www.w3.org/2000/01/rdf-schema#subClassOf'
@@ -36,6 +42,9 @@ const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
 // These keep each query under the API's 8,000 characters. A links query writes both lists twice.
 const ENTITY_BATCH = { maxCount: 50, maxChars: 7000 }
 const LINK_BATCH = { maxCount: 50, maxChars: 1700 }
+
+// How many of a relationship's entities a text search looks through. Neptune has no text index.
+const SEARCHED_MEMBER_LIMIT = 1000
 
 const LINK_NAMES = new Map([
   [RDF_TYPE, 'is a'],
@@ -67,6 +76,8 @@ export function getSourceIri(source: string): string {
  */
 export class SageBrainDataProvider extends EmptyDataProvider {
   private readonly options: SageBrainDataProviderOptions
+  private runningQueries = 0
+  private readonly waitingQueries: (() => void)[] = []
   private map: GraphMap = { types: new Map(), links: [] }
   /** The types of each entity loaded so far, to link it to the types on the canvas */
   private readonly typesByEntity = new Map<string, readonly string[]>()
@@ -81,12 +92,13 @@ export class SageBrainDataProvider extends EmptyDataProvider {
     try {
       const { rows } = await queryClient.query({
         ...getSparqlQueryOptions(query, accessToken),
-        queryFn: async () => {
-          const start = performance.now()
-          const table = await runSparqlQuery(query, accessToken)
-          onQuery(performance.now() - start)
-          return table
-        },
+        queryFn: () =>
+          this.whenFree(async () => {
+            const start = performance.now()
+            const table = await runSparqlQuery(query, accessToken)
+            onQuery(performance.now() - start)
+            return table
+          }),
       })
       return rows
     } catch (error) {
@@ -95,9 +107,32 @@ export class SageBrainDataProvider extends EmptyDataProvider {
     }
   }
 
+  /** Runs `job` once fewer than PARALLEL_QUERIES are running: all visitors share the API's workers */
+  private async whenFree<T>(job: () => Promise<T>): Promise<T> {
+    if (this.runningQueries >= PARALLEL_QUERIES) {
+      await new Promise<void>(resolve => this.waitingQueries.push(resolve))
+    } else {
+      this.runningQueries++
+    }
+    try {
+      return await job()
+    } finally {
+      // Hands this place to the next query, or gives it up
+      const next = this.waitingQueries.shift()
+      if (next) {
+        next()
+      } else {
+        this.runningQueries--
+      }
+    }
+  }
+
   /** Loads the map of the whole graph, and returns the types that aren't part of a larger type */
-  async loadMap(onStep: (step: string) => void): Promise<ElementModel[]> {
-    this.map = await loadGraphMap(query => this.run(query), onStep)
+  async loadMap(
+    onStep: (step: string) => void,
+    signal: AbortSignal,
+  ): Promise<ElementModel[]> {
+    this.map = await loadGraphMap(query => this.run(query), onStep, signal)
     return [...this.map.types.values()]
       .filter(({ parents }) => parents.length === 0)
       .map(type => this.toTypeElement(type))
@@ -141,7 +176,7 @@ export class SageBrainDataProvider extends EmptyDataProvider {
     const entityIris = elementIds.filter(iri => isIri(iri) && !types.has(iri))
     const results = await Promise.all(
       batchParts(entityIris, maxCount, maxChars).map(batch =>
-        this.run(getEntitiesQuery(batch)),
+        this.getEntityRows(batch),
       ),
     )
     const elements = new Map<ElementIri, ElementModel>()
@@ -166,6 +201,20 @@ export class SageBrainDataProvider extends EmptyDataProvider {
       )
     }
     return elements
+  }
+
+  private async getEntityRows(iris: string[]): Promise<SparqlTable['rows']> {
+    const rows = await this.run(getEntitiesQuery(iris))
+    if (iris.length === 1 || rows.length < PROPERTY_LIMIT * iris.length) {
+      return rows
+    }
+    // An entity with very many values used up the limit, so the rows leave out others
+    const middle = Math.ceil(iris.length / 2)
+    const halves = await Promise.all([
+      this.getEntityRows(iris.slice(0, middle)),
+      this.getEntityRows(iris.slice(middle)),
+    ])
+    return halves.flat()
   }
 
   override async links({
@@ -381,29 +430,38 @@ export class SageBrainDataProvider extends EmptyDataProvider {
     if (!isIri(refElementId)) {
       return []
     }
-    if (
-      this.map.types.has(refElementId) &&
-      refElementLinkId === RDFS_SUBCLASS_OF
-    ) {
-      return this.getSubtypes(refElementId).map(type => ({
+    if (this.map.types.has(refElementId) && refElementLinkId !== RDF_TYPE) {
+      const subtypes = this.getSubtypes(refElementId).map(type => ({
         element: this.toTypeElement(type),
         inLinks: new Set([RDFS_SUBCLASS_OF]),
-        outLinks: new Set(),
+        outLinks: new Set<string>(),
       }))
+      if (refElementLinkId) {
+        return refElementLinkId === RDFS_SUBCLASS_OF ? subtypes : []
+      }
+      // Asking for a type's links of every kind would read all its entities just to leave them out
+      const entities = await this.lookup({
+        refElementId,
+        refElementLinkId: RDF_TYPE,
+        linkDirection: 'in',
+        text,
+        limit,
+      })
+      return [...subtypes, ...entities]
     }
 
+    const filter = text?.trim().toLowerCase()
     const rows = await this.getLinkedRows(
       refElementId,
       refElementLinkId,
       linkDirection,
-      limit ?? MEMBER_LIMIT,
+      filter ? SEARCHED_MEMBER_LIMIT : (limit ?? MEMBER_LIMIT),
     )
     const items = new Map<
       string,
       { element: ElementModel; inLinks: Set<string>; outLinks: Set<string> }
     >()
-    // An incoming link can start at a blank node, which has no IRI to open
-    for (const { n, p, dir, label, type } of rows.filter(row => isIri(row.n))) {
+    for (const { n, p, dir, label, type } of rows) {
       const item = items.get(n) ?? {
         element: this.toElement(
           n,
@@ -416,7 +474,6 @@ export class SageBrainDataProvider extends EmptyDataProvider {
       item[dir === 'in' ? 'inLinks' : 'outLinks'].add(p)
       items.set(n, item)
     }
-    const filter = text?.trim().toLowerCase()
     return [...items.values()].filter(
       ({ element }) =>
         !filter ||

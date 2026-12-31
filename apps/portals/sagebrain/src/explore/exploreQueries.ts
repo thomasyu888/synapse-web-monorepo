@@ -6,7 +6,7 @@
 /** How many of a relationship's entities one click loads */
 export const MEMBER_LIMIT = 25
 // An entity rarely has more literal values than this; past it, the panel would be unreadable anyway
-const PROPERTY_LIMIT = 100
+export const PROPERTY_LIMIT = 100
 
 export type RelationDirection = 'out' | 'in'
 
@@ -67,7 +67,7 @@ export function getRelationsQuery(iri: string): string {
   return `${PREFIXES}SELECT ?p ?dir (COUNT(?n) AS ?count) WHERE {
   { ${entity} ?p ?n . FILTER(isIRI(?n) && ?p != rdf:type) BIND("out" AS ?dir) }
   UNION
-  { ?n ?p ${entity} . FILTER(?p != rdf:type) BIND("in" AS ?dir) }
+  { ?n ?p ${entity} . FILTER(isIRI(?n) && ?p != rdf:type) BIND("in" AS ?dir) }
 } GROUP BY ?p ?dir ORDER BY DESC(?count)`
 }
 
@@ -86,7 +86,7 @@ export function getMembersQuery(
   const link =
     direction === 'out'
       ? `${entity} ${toIriRef(predicate)} ?n . FILTER(isIRI(?n))`
-      : `?n ${toIriRef(predicate)} ${entity} .`
+      : `?n ${toIriRef(predicate)} ${entity} . FILTER(isIRI(?n))`
   return `${PREFIXES}SELECT ?n (SAMPLE(?l) AS ?label) (SAMPLE(?t) AS ?type) WHERE {
   { SELECT ?n WHERE { ${link} } LIMIT ${limit} }
   OPTIONAL { ?n rdfs:label ?l }
@@ -106,7 +106,7 @@ export function getNeighborsQuery(
   const entity = toIriRef(iri)
   const links = {
     out: `{ ${entity} ?p ?n . FILTER(isIRI(?n) && ?p != rdf:type) BIND("out" AS ?dir) }`,
-    in: `{ ?n ?p ${entity} . FILTER(?p != rdf:type) BIND("in" AS ?dir) }`,
+    in: `{ ?n ?p ${entity} . FILTER(isIRI(?n) && ?p != rdf:type) BIND("in" AS ?dir) }`,
   }
   const pattern = direction
     ? links[direction]

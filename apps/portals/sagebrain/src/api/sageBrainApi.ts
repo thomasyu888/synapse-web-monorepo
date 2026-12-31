@@ -13,6 +13,23 @@ export type SageBrainJob = {
   error?: string
 }
 
+/** One step the `/ask` agent took: a SPARQL query it ran, or the start of that query's result. */
+export type AgentStep = {
+  type: 'tool_call' | 'tool_result'
+  tool?: string
+  sparql?: string
+  /** The first 500 characters of the tool's result */
+  preview?: string
+  error?: string
+}
+
+export type AskJob = SageBrainJob & {
+  status_detail?: string
+  steps?: AgentStep[]
+  /** Markdown, present once the job is complete */
+  answer?: string
+}
+
 export class SageBrainApiError extends Error {
   status?: number
 

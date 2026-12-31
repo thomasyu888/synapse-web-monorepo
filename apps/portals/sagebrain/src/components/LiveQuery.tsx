@@ -1,16 +1,19 @@
-import { Skeleton } from '@mui/material'
+import { Box, Stack } from '@mui/material'
 import type { ReactNode } from 'react'
 import { ErrorBanner } from 'synapse-react-client/components/error/ErrorBanner'
 import type { SparqlTable } from '@/api/sageBrainApi'
 import { useSparqlQuery } from '@/api/useSparqlQuery'
+import { LoadingStatus } from './LoadingStatus'
 
 type LiveQueryProps<T> = {
   query: string
   accessToken: string
   /** Turns the result into what `children` shows; pass a stable function */
   select: (table: SparqlTable) => T
-  /** Roughly the height of the finished view, so the page doesn't jump when it loads */
-  loadingHeight: number
+  /** Says what the query is finding out, e.g. "Counting the facts in each source…" */
+  loadingMessage: string
+  /** An outline of the finished view, about as tall, so the page doesn't jump when it loads */
+  placeholder: ReactNode
   children: (data: T) => ReactNode
 }
 
@@ -19,12 +22,19 @@ export function LiveQuery<T>({
   query,
   accessToken,
   select,
-  loadingHeight,
+  loadingMessage,
+  placeholder,
   children,
 }: LiveQueryProps<T>) {
   const { data, error, isLoading } = useSparqlQuery(query, accessToken, select)
   if (isLoading) {
-    return <Skeleton variant="rounded" height={loadingHeight} />
+    return (
+      <Stack spacing={2}>
+        <LoadingStatus message={loadingMessage} />
+        {/* The status already tells a screen reader what is loading */}
+        <Box aria-hidden>{placeholder}</Box>
+      </Stack>
+    )
   }
   if (error) {
     return <ErrorBanner error={error} />

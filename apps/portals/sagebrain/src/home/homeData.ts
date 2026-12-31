@@ -30,6 +30,9 @@ const SOURCE_NAMES: Record<string, string> = {
   reactome: 'Reactome',
 }
 
+/** The sources this portal knows, in the order their tiles are shown */
+export const KNOWN_SOURCE_NAMES = Object.values(SOURCE_NAMES)
+
 /** Each portal's colour, used for its series in every chart */
 export const PORTAL_COLORS = {
   nf: '#0e5794',
@@ -55,6 +58,9 @@ const ENTITY_KIND_NAMES: Record<string, string> = {
   IndividualOrganism: 'Individuals',
   MaterialSample: 'Samples',
 }
+
+/** The kinds of entity the inventory chart counts, in order */
+export const ENTITY_KINDS = Object.values(ENTITY_KIND_NAMES)
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}/
 

@@ -14,8 +14,8 @@ import { ResultTable } from './ResultTable'
 type PlotProps = ComponentProps<typeof Plot>
 
 // Keeps each bar under 24px thick once Plotly takes the gaps out of a category's band
-const BAR_BAND_HEIGHT_PX = 30
-const LEGEND_AND_AXIS_HEIGHT_PX = 70
+export const BAR_BAND_HEIGHT_PX = 30
+export const LEGEND_AND_AXIS_HEIGHT_PX = 70
 const SEGMENT_GAP_PX = 2
 const PLOT_CONFIG: PlotProps['config'] = {
   displayModeBar: false,

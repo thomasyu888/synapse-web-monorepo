@@ -4,11 +4,13 @@ import { SectionLayout } from '@sage-bionetworks/synapse-portal-framework/compon
 import { mergeMeta } from '@sage-bionetworks/synapse-portal-framework/utils/mergeMeta'
 import { Link, type MetaArgs, type MetaDescriptor } from 'react-router'
 import { BarChart } from '@/components/BarChart'
+import { BarChartPlaceholder } from '@/components/BarChartPlaceholder'
 import { LiveQuery } from '@/components/LiveQuery'
 import { SignedIn } from '@/components/SignedIn'
-import { SourceTiles } from '@/components/SourceTiles'
+import { SourceTiles, SourceTilesPlaceholder } from '@/components/SourceTiles'
 import { getUseCasePath } from '@/config/routeConstants'
 import {
+  ENTITY_KINDS,
   toCohortCounts,
   toEntityCounts,
   toSourceSummaries,
@@ -19,9 +21,6 @@ import {
   SHARED_ASSAYS_QUERY,
 } from '@/useCases/queries'
 import { USE_CASES } from '@/useCases/useCases'
-
-const TILES_LOADING_HEIGHT_PX = 120
-const CHART_LOADING_HEIGHT_PX = 400
 
 export function meta(args: MetaArgs): MetaDescriptor[] {
   return mergeMeta(args, [
@@ -37,7 +36,8 @@ function GraphOverview({ accessToken }: { accessToken: string }) {
         query={DATA_SOURCES_QUERY}
         accessToken={accessToken}
         select={toSourceSummaries}
-        loadingHeight={TILES_LOADING_HEIGHT_PX}
+        loadingMessage="Counting the facts in each source…"
+        placeholder={<SourceTilesPlaceholder />}
       >
         {sources => <SourceTiles sources={sources} />}
       </LiveQuery>
@@ -53,7 +53,8 @@ function GraphOverview({ accessToken }: { accessToken: string }) {
           query={PORTAL_INVENTORY_QUERY}
           accessToken={accessToken}
           select={toEntityCounts}
-          loadingHeight={CHART_LOADING_HEIGHT_PX}
+          loadingMessage="Counting each portal's datasets, studies, publications, individuals and samples…"
+          placeholder={<BarChartPlaceholder categories={ENTITY_KINDS} />}
         >
           {counts => (
             <BarChart
@@ -78,7 +79,8 @@ function GraphOverview({ accessToken }: { accessToken: string }) {
           query={SHARED_ASSAYS_QUERY}
           accessToken={accessToken}
           select={toCohortCounts}
-          loadingHeight={CHART_LOADING_HEIGHT_PX}
+          loadingMessage="Counting the people behind each assay the ALS and NF portals share…"
+          placeholder={<BarChartPlaceholder barsPerCategory={2} />}
         >
           {counts => (
             <BarChart counts={counts} categoryLabel="Assay" unit="people" />

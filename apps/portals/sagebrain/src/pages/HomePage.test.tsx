@@ -1,10 +1,11 @@
 import '@testing-library/jest-dom/vitest'
-import { screen, within } from '@testing-library/react'
+import { act, screen, within } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SAGE_BRAIN_TEAM_URL, type SparqlTable } from '@/api/sageBrainApi'
 import { getUseCasePath } from '@/config/routeConstants'
+import { ENTITY_KINDS, KNOWN_SOURCE_NAMES } from '@/home/homeData'
 import {
   DATA_SOURCES_TABLE,
   PORTAL_INVENTORY_TABLE,
@@ -38,6 +39,8 @@ const TABLES_BY_QUERY: Record<string, SparqlTable> = {
   [SHARED_ASSAYS_QUERY]: SHARED_ASSAYS_TABLE,
 }
 
+const LOADING_MESSAGE = /^Counting /
+
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
 afterEach(() => vi.useRealTimers())
 
@@ -68,10 +71,8 @@ describe('HomePage', () => {
     server.use(...getQueryJobHandlers(query => TABLES_BY_QUERY[query]))
     const { user } = renderWithContext(<HomePage />)
 
-    expect(
-      await findAfterPolls(() => screen.getByText('NF Data Portal')),
-    ).toBeVisible()
-    expect(screen.getByText('27.4M')).toBeVisible()
+    expect(await findAfterPolls(() => screen.getByText('27.4M'))).toBeVisible()
+    expect(screen.getByText('NF Data Portal')).toBeVisible()
     expect(screen.getByText('facts · released 2026-09-28')).toBeVisible()
 
     expect(
@@ -80,6 +81,35 @@ describe('HomePage', () => {
     expect(
       await readTableView(user, 'Cohort sizes across the ALS and NF portals'),
     ).toContainEqual(['RNA-seq', '1,284', '424'])
+    expect(screen.queryByText(LOADING_MESSAGE)).toBeNull()
+  })
+
+  it('says what is being counted, and for how long, while the queries run', async () => {
+    server.use(
+      http.post(QUERY_URL, () =>
+        HttpResponse.json({ job_id: '1', status: 'pending' }, { status: 202 }),
+      ),
+      http.get(`${QUERY_URL}/:jobId`, () =>
+        HttpResponse.json({ job_id: '1', status: 'running' }),
+      ),
+    )
+    renderWithContext(<HomePage />)
+
+    expect(
+      screen.getAllByRole('status').map(status => status.textContent),
+    ).toEqual([
+      'Counting the facts in each source…',
+      "Counting each portal's datasets, studies, publications, individuals and samples…",
+      'Counting the people behind each assay the ALS and NF portals share…',
+    ])
+    // The names known before the counts arrive are already shown
+    for (const name of [...KNOWN_SOURCE_NAMES, ...ENTITY_KINDS]) {
+      expect(screen.getByText(name)).toBeVisible()
+    }
+
+    expect(screen.getAllByText('0s')).toHaveLength(3)
+    await act(() => vi.advanceTimersByTimeAsync(12_000))
+    expect(screen.getAllByText(/^1[23]s$/)).toHaveLength(3)
   })
 
   it('asks a signed-out visitor to sign in, and runs no queries', () => {
@@ -91,6 +121,7 @@ describe('HomePage', () => {
 
     expect(screen.getByText(/to view this resource/)).toBeInTheDocument()
     expect(screen.queryByText('What each portal contributes')).toBeNull()
+    expect(screen.queryByText(LOADING_MESSAGE)).toBeNull()
     expect(onQuery).not.toHaveBeenCalled()
   })
 
@@ -104,6 +135,7 @@ describe('HomePage', () => {
     expect(
       await screen.findAllByText(SAGE_BRAIN_TEAM_URL, { exact: false }),
     ).toHaveLength(3)
+    expect(screen.queryByText(LOADING_MESSAGE)).toBeNull()
   })
 
   it('links to every query example', () => {

@@ -1357,6 +1357,9 @@ importers:
       '@react-router/node':
         specifier: 'catalog:'
         version: 7.18.7(react-router@7.18.7(@types/react@19.2.14)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(typescript@6.0.3)
+      '@reactodia/workspace':
+        specifier: 0.35.2
+        version: 0.35.2(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@sage-bionetworks/synapse-portal-framework':
         specifier: workspace:*
         version: link:../../synapse-portal-framework
@@ -5029,6 +5032,18 @@ packages:
       react: '>=17'
       react-dom: '>=17'
 
+  '@reactodia/hashmap@0.2.1':
+    resolution: {integrity: sha512-SruXxvsqPQcszDlwYgPCM1SKZ0Ds6cTEpFzxpex51KYpLdCJ1bXjrqVyQq7kLEXNmLNBLIj+j6WtHCVy0D68+w==}
+
+  '@reactodia/worker-proxy@0.1.0':
+    resolution: {integrity: sha512-5yLJp18398bDzxtnuU3foj1SJJmtZd/wltr69+hWrKXxaFlsO3My5A/kqF9M/sclnQPrflgkJVetvq1COaAuSA==}
+
+  '@reactodia/workspace@0.35.2':
+    resolution: {integrity: sha512-J9aJznHyoBxiBdt9AZ8UNfiKE15Dn+Ph9J6JyaEzyK1r22Rq0psnefn4W98p8BHH0uQDUmCitd7e2Xizw43jyg==}
+    peerDependencies:
+      react: ^17.0.2 || ^18 || ^19
+      react-dom: ^17.0.2 || ^18 || ^19
+
   '@remix-run/node-fetch-server@0.13.3':
     resolution: {integrity: sha512-UfjOXed/DQteaM5VyTfqTeGpHwyL2J5aoRGY6cydip4tt1ehNNeSwuXCC7AEGE0RWBs/7bgKxYkL/B/+UDe4AA==}
 
@@ -6306,6 +6321,10 @@ packages:
   abab@2.0.6:
     resolution: {integrity: sha512-j2afSsaIENvHZN2B8GOpF566vZ5WVk5opAiMTvWgaQT8DkbOqsTfvNAvHoRGU2zzP8cPoqys+xHTRDWW8L+/BA==}
     deprecated: Use your platform's native atob() and btoa() methods instead
+
+  abort-controller@3.0.0:
+    resolution: {integrity: sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg==}
+    engines: {node: '>=6.5'}
 
   abs-svg-path@0.1.1:
     resolution: {integrity: sha512-d8XPSGjfyzlXC3Xx891DJRyZfqk5JU0BJrDQcsWomFIV1/BIzPW5HDH5iDdWpqWaav0YVIEzT1RHTwWr0FFshA==}
@@ -7781,6 +7800,10 @@ packages:
   event-emitter@0.3.5:
     resolution: {integrity: sha512-D9rRn9y7kLPnJ+hMq7S/nhvoKwwvVJahBi2BPmx3bvbsEdK3W9ii8cBSGjP+72/LnM4n6fo3+dkCX5FeTQruXA==}
 
+  event-target-shim@5.0.1:
+    resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
+    engines: {node: '>=6'}
+
   eventemitter3@5.0.4:
     resolution: {integrity: sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==}
 
@@ -7897,6 +7920,9 @@ packages:
   file-entry-cache@8.0.0:
     resolution: {integrity: sha512-XXTUwCvisa5oacNGRP9SfNtYBNAMi+RPwBFmblZEF7N7swHYQS6/Zfk7SRwx4D5j3CH211YNRco1DEMNVfZCnQ==}
     engines: {node: '>=16.0.0'}
+
+  file-saver@2.0.5:
+    resolution: {integrity: sha512-P9bmyZ3h/PRG+Nzga+rbdI4OEpNDzAVyy74uVO9ATgzLK6VtAsYybF/+TOCvrc0MO793d6+42lLyZTw7/ArVzA==}
 
   file-type@21.3.4:
     resolution: {integrity: sha512-Ievi/yy8DS3ygGvT47PjSfdFoX+2isQueoYP1cntFW1JLYAuS4GD7NUPGg4zv2iZfV52uDyk5w5Z0TdpRS6Q1g==}
@@ -9214,6 +9240,10 @@ packages:
     resolution: {integrity: sha512-dkEJPVvun4FryqBmZ5KhDo0K9iDXAwn08tMLDinNdRBNPcYEDiWYysLcc6k3mjTMlbP9KyylvRpd4wFtwrT9rw==}
     engines: {node: ^20.17.0 || >=22.9.0}
 
+  n3@1.26.0:
+    resolution: {integrity: sha512-SQknS0ua90rN+3RHuk8BeIqeYyqIH/+ecViZxX08jR4j6MugqWRjtONl3uANG/crWXnOM2WIqBJtjIhVYFha+w==}
+    engines: {node: '>=12.0'}
+
   nano-css@1.17.2:
     resolution: {integrity: sha512-Px0Pm3UqzPDGSPF90Rp3nBkEt3dT45oDRaEJXupeNsTiWxCFEm7Lhwhb5hM2UfgSYPZ3lvXt2bwolsEliejc9g==}
     peerDependencies:
@@ -10139,6 +10169,10 @@ packages:
   readable-stream@3.6.2:
     resolution: {integrity: sha512-9u/sniCrY3D5WdsERHzHE4G2YCXqoG5FTHUiCC4SIbr6XcLZBY05ya9EKjYek9O5xOAwjGq+1JdGBAS7Q9ScoA==}
     engines: {node: '>= 6'}
+
+  readable-stream@4.8.0:
+    resolution: {integrity: sha512-2jhTTU3Eilp/2DMT71gbcoqC35eQHasMJH0RHkYxwlxIv3+FR6Y5xAFZIwEGLxKkjZYEFlsiMNIdwUqjK2lLHQ==}
+    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
 
   readdirp@3.6.0:
     resolution: {integrity: sha512-hOS089on8RduqdbhvQ5Z37A0ESjsqz6qnRcffsMU3495FuTdqSm+7bhJ29JvIOsBDEEnan5DPu9t3To9VRlMzA==}
@@ -13843,6 +13877,21 @@ snapshots:
       - '@types/react'
       - immer
 
+  '@reactodia/hashmap@0.2.1': {}
+
+  '@reactodia/worker-proxy@0.1.0': {}
+
+  '@reactodia/workspace@0.35.2(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+    dependencies:
+      '@reactodia/hashmap': 0.2.1
+      '@reactodia/worker-proxy': 0.1.0
+      clsx: 2.1.1
+      d3-color: 3.1.1
+      file-saver: 2.0.5
+      n3: 1.26.0
+      react: 19.2.7
+      react-dom: 19.2.7(react@19.2.7)
+
   '@remix-run/node-fetch-server@0.13.3': {}
 
   '@rjsf/core@7.0.0-beta.2(@rjsf/utils@7.0.0-beta.2(react@19.2.7))(@rjsf/validator-ajv8@7.0.0-beta.2(@rjsf/utils@7.0.0-beta.2(react@19.2.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
@@ -15178,6 +15227,10 @@ snapshots:
       argparse: 2.0.1
 
   abab@2.0.6: {}
+
+  abort-controller@3.0.0:
+    dependencies:
+      event-target-shim: 5.0.1
 
   abs-svg-path@0.1.1: {}
 
@@ -16735,6 +16788,8 @@ snapshots:
       d: 1.0.2
       es5-ext: 0.10.64
 
+  event-target-shim@5.0.1: {}
+
   eventemitter3@5.0.4: {}
 
   events@3.3.0: {}
@@ -16854,6 +16909,8 @@ snapshots:
   file-entry-cache@8.0.0:
     dependencies:
       flat-cache: 4.0.1
+
+  file-saver@2.0.5: {}
 
   file-type@21.3.4:
     dependencies:
@@ -18368,6 +18425,11 @@ snapshots:
 
   mute-stream@3.0.0: {}
 
+  n3@1.26.0:
+    dependencies:
+      buffer: 6.0.3
+      readable-stream: 4.8.0
+
   nano-css@1.17.2(react-dom@19.2.7(react@19.2.7))(react@19.2.7):
     dependencies:
       css-tree: 1.1.3
@@ -19745,6 +19807,14 @@ snapshots:
       inherits: 2.0.4
       string_decoder: 1.3.0
       util-deprecate: 1.0.2
+
+  readable-stream@4.8.0:
+    dependencies:
+      abort-controller: 3.0.0
+      buffer: 6.0.3
+      events: 3.3.0
+      process: 0.11.10
+      string_decoder: 1.3.0
 
   readdirp@3.6.0:
     dependencies:

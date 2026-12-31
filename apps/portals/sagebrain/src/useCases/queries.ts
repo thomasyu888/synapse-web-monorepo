@@ -18,7 +18,8 @@
 export const EXAMPLE_INDIVIDUAL_ID = 'JH-2-002'
 
 /** The NF portal's IRI for {@link EXAMPLE_INDIVIDUAL_ID} */
-const EXAMPLE_INDIVIDUAL = `<http://nf-osi.github.com/terms#individual/${EXAMPLE_INDIVIDUAL_ID}>`
+export const EXAMPLE_INDIVIDUAL_IRI = `http://nf-osi.github.com/terms#individual/${EXAMPLE_INDIVIDUAL_ID}`
+const EXAMPLE_INDIVIDUAL = `<${EXAMPLE_INDIVIDUAL_IRI}>`
 
 /*
  * The ALS lane of the pathway example is anchored on a literature gene panel matched by symbol in

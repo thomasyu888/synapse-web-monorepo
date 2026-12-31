@@ -8,6 +8,7 @@ export default [
       route('Home', 'pages/HomeRedirect.tsx'),
       route('test-init-error', 'pages/TestInitError.tsx'),
       route('Ask', 'pages/AskPage.tsx'),
+      route('UseCases/:slug', 'pages/UseCasePage.tsx'),
 
       index('pages/HomePage.tsx'),
     ]),

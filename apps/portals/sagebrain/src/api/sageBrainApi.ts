@@ -116,3 +116,40 @@ export async function runSageBrainJob<T extends SageBrainJob>(
     `Sage Brain did not finish within ${JOB_TIMEOUT_MS / 60000} minutes. Try again later.`,
   )
 }
+
+export type QueryJob = SageBrainJob & {
+  /** The SPARQL JSON result, as a string, once the job is complete */
+  results?: string
+}
+
+/** A SPARQL SELECT result, with each row's values by variable name */
+export type SparqlTable = {
+  columns: string[]
+  /** A variable left unbound in a row has no entry */
+  rows: Record<string, string>[]
+}
+
+type SparqlResultsJson = {
+  head: { vars: string[] }
+  results: { bindings: Record<string, { value: string }>[] }
+}
+
+/** Runs a read-only SPARQL query and returns its result as a table */
+export async function runSparqlQuery(
+  query: string,
+  accessToken: string,
+): Promise<SparqlTable> {
+  const job = await runSageBrainJob<QueryJob>('/query', { query }, accessToken)
+  if (!job.results) {
+    throw new SageBrainApiError('Sage Brain finished without a result.')
+  }
+  const { head, results } = JSON.parse(job.results) as SparqlResultsJson
+  return {
+    columns: head.vars,
+    rows: results.bindings.map(binding =>
+      Object.fromEntries(
+        Object.entries(binding).map(([column, { value }]) => [column, value]),
+      ),
+    ),
+  }
+}

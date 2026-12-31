@@ -1,31 +1,19 @@
 import { http, HttpResponse } from 'msw'
-import { setupServer } from 'msw/node'
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   JOB_TIMEOUT_MS,
   POLL_INTERVAL_MS,
   SAGE_BRAIN_TEAM_URL,
   runSageBrainJob,
+  runSparqlQuery,
   type SageBrainJob,
+  type SparqlTable,
 } from './sageBrainApi'
+import { getQueryJobHandlers, QUERY_URL } from '@/mocks/sageBrainHandlers'
+import { server } from '@/mocks/server'
 
-const QUERY_URL = `${import.meta.env.VITE_SAGEBRAIN_API_URL}/query`
 const JOB_ID = 'job-123'
 const ACCESS_TOKEN = 'test-access-token'
-
-const server = setupServer()
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
-afterEach(() => server.resetHandlers())
-afterAll(() => server.close())
 
 // Fake timers skip the poll delay; MSW still answers each request asynchronously
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
@@ -139,5 +127,19 @@ describe('runSageBrainJob', () => {
     await expect(
       settle(runSageBrainJob('/query', {}, ACCESS_TOKEN)),
     ).rejects.toThrow(`did not finish within ${JOB_TIMEOUT_MS / 60000} minutes`)
+  })
+})
+
+describe('runSparqlQuery', () => {
+  it('returns the result as columns and rows, leaving out unbound values', async () => {
+    const table: SparqlTable = {
+      columns: ['drug', 'stage'],
+      rows: [{ drug: 'trametinib', stage: 'PHASE_2' }, { drug: 'selumetinib' }],
+    }
+    server.use(...getQueryJobHandlers(table))
+
+    await expect(
+      settle(runSparqlQuery('SELECT ?drug ?stage WHERE {}', ACCESS_TOKEN)),
+    ).resolves.toEqual(table)
   })
 })

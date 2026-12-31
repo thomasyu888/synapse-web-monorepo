@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@mui/icons-material": "catalog:",
     "@mui/material": "catalog:",
     "@react-router/node": "catalog:",
     "@sage-bionetworks/synapse-portal-framework": "workspace:*",

@@ -133,7 +133,7 @@ describe('HomePage', () => {
 
     // Each of the three queries shows the error
     expect(
-      await screen.findAllByText(new RegExp(SAGE_BRAIN_TEAM_URL)),
+      await screen.findAllByText(SAGE_BRAIN_TEAM_URL, { exact: false }),
     ).toHaveLength(3)
     expect(screen.queryByText(LOADING_MESSAGE)).toBeNull()
   })

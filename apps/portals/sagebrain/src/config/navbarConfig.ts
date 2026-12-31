@@ -6,7 +6,7 @@ export const navbarConfig: NavbarConfig = {
   routes: [
     { name: 'Home', path: '/' },
     {
-      name: 'Use cases',
+      name: 'Query examples',
       path: USE_CASES_PATH,
       children: USE_CASES.map(useCase => ({
         name: useCase.title,

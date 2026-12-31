@@ -143,7 +143,7 @@ describe('AskPage', () => {
     await user.type(screen.getByRole('textbox'), `${QUESTION}{Enter}`)
 
     expect(
-      await screen.findByText(new RegExp(SAGE_BRAIN_TEAM_URL)),
+      await screen.findByText(SAGE_BRAIN_TEAM_URL, { exact: false }),
     ).toBeInTheDocument()
   })
 })

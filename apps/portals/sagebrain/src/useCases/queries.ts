@@ -143,7 +143,7 @@ WHERE {
   } UNION {
     GRAPH ?nf {
       ?d a biolink:Dataset ; nf:parentStudy ?study . OPTIONAL { ?d nf:name ?name }
-      ?f a nf:File ; nf:parentStudy ?study ; nf:tissue ?value .
+      ?f nf:parentStudy ?study ; nf:tissue ?value ; a nf:File .
       BIND("nf" AS ?portal) BIND("tissue" AS ?facet)
     }
   }
@@ -159,20 +159,22 @@ ORDER BY ?portal ?datasetName`
  * and distinct human people behind each. The join on ?assay is the intersection.
  * - Species is read off the file, because an NF individual records no species. Without it, NF
  *   would count model organisms as people.
- * - ALS goes first. Both orders return the same rows, but ALS is the small graph, so binding its
- *   assays first keeps Neptune from scanning every NF file unconstrained (6.7 s instead of 30.7 s).
+ * - The joins run in the order written: ALS first, because it is the small graph, and each side
+ *   starting from its human files. Left to Neptune, the query ran past the 120 s limit on prod
+ *   every time; in this form it returns the same rows in about 12 s.
  * - NF people are counted by individualID, over both routes from a file to a person: the file's
  *   own annotation and the specimen it came from. Neither route alone is complete.
  */
 export const SHARED_ASSAYS_QUERY = `${PREFIXES}SELECT ?assay ?nfFiles ?nfIndividuals ?alsFiles ?alsIndividuals WHERE {
+  hint:Query hint:joinOrder "Ordered" .
   { SELECT ?assay (COUNT(DISTINCT ?pf) AS ?alsFiles) (COUNT(DISTINCT ?subj) AS ?alsIndividuals)
     WHERE { GRAPH ?als {
-      ?pf a alskp:PortalFile ; alskp:assay ?assay ; alskp:species "Homo sapiens" .
+      ?pf alskp:species "Homo sapiens" ; alskp:assay ?assay ; a alskp:PortalFile .
       OPTIONAL { ?pf alskp:globalSubjectId ?subj }
     } } GROUP BY ?assay }
   { SELECT ?assay (COUNT(DISTINCT ?f) AS ?nfFiles) (COUNT(DISTINCT ?iid) AS ?nfIndividuals)
     WHERE { GRAPH ?nf {
-      ?f a nf:File ; nf:assay ?assay ; nf:species "Homo sapiens" .
+      ?f nf:species "Homo sapiens" ; nf:assay ?assay ; a nf:File .
       OPTIONAL {
         { ?f nf:individualID ?iid }
         UNION
@@ -242,6 +244,7 @@ export const DRUG_SCREENING_QUERY = `${PREFIXES}SELECT ?compound (SAMPLE(?name) 
        (COUNT(DISTINCT ?file) AS ?files)
        (GROUP_CONCAT(DISTINCT ?sid; separator=" | ") AS ?specimens)
 WHERE {
+  hint:Query hint:joinOrder "Ordered" .
   GRAPH ?nf {
     ?specimen nf:fromIndividual ${EXAMPLE_INDIVIDUAL} ; nf:hasFile ?file .
     ?file nf:compound ?compound .
@@ -273,10 +276,11 @@ const PATIENT_COMPOUNDS = `{
 export const TARGETS_AND_PATHWAYS_QUERY = `${PREFIXES}SELECT ?drug ?action ?targetSymbol ?targetType ?alsPathways ?alsGenes
        (GROUP_CONCAT(DISTINCT ?pathwayLabel; separator=" | ") AS ?sharedPathways)
 WHERE {
+  hint:Query hint:joinOrder "Ordered" .
   ${PATIENT_COMPOUNDS}
   GRAPH ?openTargets {
-    ?a a biolink:ChemicalAffectsGeneAssociation ;
-       biolink:subject ?c ; biolink:object ?target ;
+    ?a biolink:subject ?c ; a biolink:ChemicalAffectsGeneAssociation ;
+       biolink:object ?target ;
        sb:action_type ?action ; sb:target_type ?targetType .
     ?c rdfs:label ?drug .
     ?target rdfs:label ?targetSymbol .
@@ -311,6 +315,7 @@ ORDER BY ?drug ?targetSymbol`
 /* The furthest clinical stage Open Targets reports for each screened drug in each of the patient's tumour types */
 export const CLINICAL_STAGE_QUERY = `${PREFIXES}SELECT DISTINCT ?drug ?disease ?stage
 WHERE {
+  hint:Query hint:joinOrder "Ordered" .
   ${PATIENT_COMPOUNDS}
   {
     SELECT DISTINCT ?tumorClass WHERE {
@@ -320,8 +325,8 @@ WHERE {
     }
   }
   GRAPH ?openTargets {
-    ?a a biolink:ChemicalOrDrugOrTreatmentToDiseaseOrPhenotypicFeatureAssociation ;
-       biolink:subject ?c ; biolink:object ?tumorClass ;
+    ?a biolink:subject ?c ; biolink:object ?tumorClass ;
+       a biolink:ChemicalOrDrugOrTreatmentToDiseaseOrPhenotypicFeatureAssociation ;
        sb:max_clinical_stage ?stage .
     ?c rdfs:label ?drug .
     ?tumorClass rdfs:label ?disease .

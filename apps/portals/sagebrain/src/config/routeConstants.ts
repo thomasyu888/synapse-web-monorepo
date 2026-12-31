@@ -10,3 +10,13 @@ export function getAskPath(question: string): string {
 export function getUseCasePath(slug: string): string {
   return `${USE_CASES_PATH}/${slug}`
 }
+
+export const EXPLORE_PATH = '/Explore'
+/** The IRI of the entity the Explore page starts from */
+export const ENTITY_SEARCH_PARAM = 'entity'
+
+export function getExplorePath(iri?: string): string {
+  return iri
+    ? `${EXPLORE_PATH}?${new URLSearchParams({ [ENTITY_SEARCH_PARAM]: iri })}`
+    : EXPLORE_PATH
+}

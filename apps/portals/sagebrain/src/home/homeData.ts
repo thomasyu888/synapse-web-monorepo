@@ -22,7 +22,7 @@ export type SourceSummary = {
 }
 
 // Each source's live graph is named urn:sagebrain:{source}:{snapshot tag}
-const SOURCE_NAMES: Record<string, string> = {
+export const SOURCE_NAMES: Record<string, string> = {
   nf: 'NF Data Portal',
   als: 'ALS Knowledge Portal',
   cckp: 'Cancer Complexity Knowledge Portal',
